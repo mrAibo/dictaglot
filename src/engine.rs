@@ -1,0 +1,389 @@
+//! Audio in, text out: chooses the language of each phrase and runs the recognizer that has it.
+use crate::{catalog, words::Dictionary};
+use std::{collections::HashMap, io::Read, path::Path, time::Instant};
+use tinyasr::{Event, Files, Models, Options, Session, Word, lid};
+
+const RATE: usize = 16000;
+
+fn read(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(file)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("{name}: {e}"))?;
+    Ok(out)
+}
+
+fn having(lang: &str) -> Vec<usize> {
+    (0..catalog::MODELS.len())
+        .filter(|&i| catalog::MODELS[i].1.contains(&lang))
+        .collect()
+}
+
+/// The recognizer for each chosen language: (language, index in `catalog::MODELS`). A model
+/// that another choice needs anyway is preferred.
+pub fn plan(langs: &[String]) -> Vec<(String, usize)> {
+    let needed: Vec<usize> = langs
+        .iter()
+        .map(|l| having(l))
+        .filter(|m| m.len() == 1)
+        .map(|m| m[0])
+        .collect();
+    langs
+        .iter()
+        .filter_map(|l| {
+            let m = having(l);
+            let i = *m.iter().find(|&i| needed.contains(i)).or(m.first())?;
+            Some((l.clone(), i))
+        })
+        .collect()
+}
+
+/// The files the chosen languages need.
+pub fn files(langs: &[String]) -> Vec<&'static catalog::File> {
+    let mut out = vec![&catalog::VAD];
+    if langs.len() > 1 {
+        out.push(&catalog::LID);
+    }
+    for (_, i) in plan(langs) {
+        let file = &catalog::MODELS[i].0;
+        if !out.iter().any(|f| f.name == file.name) {
+            out.push(file);
+        }
+    }
+    out
+}
+
+/// Loaded models, kept between recordings.
+#[derive(Default)]
+pub struct Engine {
+    models: HashMap<usize, Models>,
+    lid: Option<lid::Model>,
+}
+
+impl Engine {
+    /// Loads what `langs` need and drops what they don't.
+    pub fn load(&mut self, dir: &Path, langs: &[String]) -> Result<(), String> {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let plan = plan(langs);
+        if plan.is_empty() {
+            return Err("Не выбран ни один язык".into());
+        }
+        self.models.retain(|i, _| plan.iter().any(|(_, j)| i == j));
+        for &(_, i) in &plan {
+            if self.models.contains_key(&i) {
+                continue;
+            }
+            let mut m = Models::load(Files {
+                asr: &read(dir, catalog::MODELS[i].0.name)?,
+                vad: &read(dir, catalog::VAD.name)?,
+            })?;
+            m.set_threads(threads);
+            self.models.insert(i, m);
+        }
+        if langs.len() < 2 {
+            self.lid = None;
+        } else if self.lid.is_none() {
+            let mut m = lid::Model::from_bytes(&read(dir, catalog::LID.name)?)?;
+            m.set_vad(&read(dir, catalog::VAD.name)?)?;
+            m.set_threads(threads);
+            self.lid = Some(m);
+        }
+        Ok(())
+    }
+
+    /// Starts a recording; call `load` with the same languages first.
+    pub fn start(&self, langs: &[String], fast: bool, dictionary: Dictionary) -> Transcriber<'_> {
+        Transcriber {
+            engine: self,
+            plan: plan(langs),
+            fast,
+            dictionary,
+            session: None,
+            lang: String::new(),
+            waiting: true,
+            held: Vec::new(),
+            checked: 0,
+            tail: Vec::new(),
+            pending: Vec::new(),
+            words: Vec::new(),
+            used: 0,
+            open: String::new(),
+            text: String::new(),
+            error: None,
+        }
+    }
+}
+
+pub struct Transcriber<'e> {
+    engine: &'e Engine,
+    plan: Vec<(String, usize)>,
+    fast: bool,
+    dictionary: Dictionary,
+    session: Option<Session<'e>>,
+    lang: String,
+    /// A phrase is starting and its language is not chosen yet: its audio waits in `held`.
+    waiting: bool,
+    held: Vec<f32>,
+    checked: usize,
+    tail: Vec<f32>,
+    pending: Vec<f32>,
+    /// Final words of the current recognizer, and how many of them are already in `text`.
+    words: Vec<String>,
+    used: usize,
+    open: String,
+    text: String,
+    error: Option<String>,
+}
+
+fn add(dst: &mut Vec<String>, words: &[Word]) {
+    for w in words {
+        match dst.last_mut() {
+            Some(last) if w.join => last.push_str(&w.text),
+            _ => dst.push(w.text.clone()),
+        }
+    }
+}
+
+fn append(dst: &mut String, s: &str) {
+    if !s.is_empty() {
+        if !dst.is_empty() {
+            dst.push(' ');
+        }
+        dst.extend(s.chars().filter(|c| !c.is_control()));
+    }
+}
+
+impl Transcriber<'_> {
+    /// Text that will not change any more; it only grows.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Words still being revised.
+    pub fn preview(&self) -> String {
+        let mut s = self.words[self.used..].join(" ");
+        append(&mut s, &self.open);
+        s
+    }
+
+    /// The language of the current phrase, "" until it is known.
+    pub fn lang(&self) -> &str {
+        &self.lang
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Audio is handled in 0.1 s blocks, so the result does not depend on the packet size.
+    pub fn push(&mut self, audio: &[f32]) {
+        self.pending.extend_from_slice(audio);
+        while self.pending.len() >= RATE / 10 {
+            let block: Vec<f32> = self.pending.drain(..RATE / 10).collect();
+            self.block(&block);
+        }
+    }
+
+    fn block(&mut self, audio: &[f32]) {
+        if self.waiting {
+            self.held.extend_from_slice(audio);
+            self.choose(false);
+        } else {
+            self.feed(audio);
+            if self.plan.len() > 1 {
+                self.watch_pause(audio);
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> String {
+        let rest = std::mem::take(&mut self.pending);
+        self.block(&rest);
+        if self.waiting {
+            self.choose(true);
+        }
+        self.close();
+        self.text
+    }
+
+    /// Switches the recognizer to `lang` if needed.
+    fn switch(&mut self, lang: &str) {
+        if lang == self.lang && self.session.is_some() {
+            return;
+        }
+        let Some(&(_, i)) = self.plan.iter().find(|(l, _)| l == lang) else {
+            return;
+        };
+        let Some(models) = self.engine.models.get(&i) else {
+            self.error = Some(format!("Модель для «{lang}» не загружена"));
+            return;
+        };
+        let start = Instant::now();
+        let options = Options {
+            clock: Some(Box::new(move || start.elapsed().as_secs_f64())),
+            beam: if self.fast { 1 } else { tinyasr::DEFAULT_BEAM },
+            ..Default::default()
+        };
+        match Session::new(models, lang, options) {
+            Ok(mut session) => {
+                self.close();
+                let terms: Vec<&str> = self.dictionary.terms.iter().map(String::as_str).collect();
+                session.set_context_phrases(&terms, 0.0);
+                self.session = Some(session);
+                self.lang = lang.to_string();
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Chooses the language of the phrase in `held`: at once when the detector is sure,
+    /// otherwise after 2.5 s of speech, at a pause or at the end (`last`).
+    fn choose(&mut self, last: bool) {
+        if self.plan.len() == 1 {
+            let lang = self.plan[0].0.clone();
+            self.switch(&lang);
+            self.waiting = false;
+            let audio = std::mem::take(&mut self.held);
+            self.feed(&audio);
+            return;
+        }
+        if !last && self.held.len() < self.checked + RATE / 5 {
+            return;
+        }
+        self.checked = self.held.len();
+        let Some(lid) = &self.engine.lid else { return };
+        let speech = lid.speech(&self.held).map_or(0, |s| s.len());
+        // A few words before a comma-like pause ("The U.N., …") tell too little about the
+        // language, so a short phrase ends only after a long silence.
+        let silence = if speech < RATE * 3 / 2 { RATE * 3 / 2 } else { RATE * 7 / 10 };
+        let ended = speech > 0
+            && self.held.len() >= silence
+            && lid
+                .speech(&self.held[self.held.len() - silence..])
+                .is_some_and(|s| s.is_empty());
+        if speech == 0 {
+            // don't let a long silence pile up
+            if !last && self.held.len() > RATE * 2 {
+                self.held.drain(..self.held.len() - RATE);
+                self.checked = self.held.len();
+            }
+            return;
+        }
+        let decide = last || ended || speech >= RATE * 5 / 2;
+        // Too little to judge by: keep the language we had.
+        let short = speech < RATE * 3 / 2 && self.session.is_some();
+        if !decide && speech < RATE {
+            return;
+        }
+        let code = if decide && short {
+            self.lang.clone()
+        } else {
+            let candidates: Vec<&str> = self.plan.iter().map(|(l, _)| l.as_str()).collect();
+            let Some((code, p)) = lid.detect(&self.held, &candidates) else {
+                return;
+            };
+            // Early answers only when the detector is sure.
+            let sure = p >= if code == self.lang { 0.6 } else { 0.9 };
+            if !decide && !sure {
+                return;
+            }
+            code
+        };
+        self.switch(&code);
+        if self.session.is_none() {
+            return;
+        }
+        self.waiting = ended;
+        self.checked = 0;
+        self.tail.clear();
+        let audio = std::mem::take(&mut self.held);
+        self.feed(&audio);
+    }
+
+    /// After 0.7 s without speech the next words may be in another language.
+    fn watch_pause(&mut self, audio: &[f32]) {
+        self.tail.extend_from_slice(audio);
+        if self.tail.len() < RATE {
+            return;
+        }
+        self.tail.drain(..self.tail.len() - RATE);
+        let Some(lid) = &self.engine.lid else { return };
+        if lid
+            .speech(&self.tail[RATE * 3 / 10..])
+            .is_some_and(|s| s.is_empty())
+        {
+            self.waiting = true;
+            self.tail.clear();
+        }
+    }
+
+    fn feed(&mut self, audio: &[f32]) {
+        if let Some(session) = &mut self.session {
+            let events = session.push(audio);
+            self.events(events, false);
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some(mut session) = self.session.take() {
+            let events = session.finish();
+            self.events(events, true);
+        }
+    }
+
+    fn events(&mut self, events: Vec<Event>, last: bool) {
+        for event in events {
+            match event {
+                Event::Commit(words) => {
+                    add(&mut self.words, &words);
+                    self.open.clear();
+                }
+                Event::Partial { open, tail } => {
+                    let mut v = Vec::new();
+                    add(&mut v, &open);
+                    add(&mut v, &tail);
+                    self.open = v.join(" ");
+                }
+                // Replace only comes with a paragraph model, which we don't load.
+                Event::Replace(_) | Event::Eou { .. } => {}
+            }
+        }
+        let (text, used) = self.dictionary.apply(&self.words, self.used, last);
+        self.used = used;
+        append(&mut self.text, &text);
+        if last {
+            self.words.clear();
+            self.used = 0;
+            self.open.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn langs(l: &[&str]) -> Vec<String> {
+        l.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn plan_shares_models() {
+        let names = |l: &[&str]| -> Vec<&str> { files(&langs(l)).iter().map(|f| f.name).collect() };
+        assert_eq!(
+            names(&["ru", "en", "de"]),
+            ["silero_vad.onnx.gz", "tinylid.bin.gz", "en-ru-uk.tzf.gz", "fr-de.tzf.gz"]
+        );
+        // English comes with whatever else is chosen
+        assert_eq!(names(&["en", "es"])[2..], ["en-es-it-pt.tzf.gz"]);
+        assert_eq!(names(&["de"]), ["silero_vad.onnx.gz", "fr-de.tzf.gz"]);
+    }
+
+    #[test]
+    fn every_language_has_a_model() {
+        for (code, _) in catalog::LANGUAGES {
+            assert_eq!(plan(&langs(&[code])).len(), 1, "{code}");
+        }
+    }
+}
