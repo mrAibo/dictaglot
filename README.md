@@ -4,6 +4,8 @@
 
 Dictation into any window on Windows, Linux and macOS. Press a hotkey, speak, and the text appears where the cursor is.
 
+![Dictation in English, Russian and German without switching anything](docs/demo.gif)
+
 - **Offline.** Speech is recognized on your computer. Neither sound nor text leaves it; the internet is needed only once, to download the models.
 - **Several languages at once.** Choose the languages you speak; after a pause the program detects which one you have switched to.
 - **More than 70 languages**, about 30–40 MB per model. Some languages share a model: Russian, English and German together take about 72 MB.
