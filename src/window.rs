@@ -10,13 +10,13 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
-use voice_auto::{
+use dictaglot::{
     catalog, engine,
     store::{self, Hotkey},
     text::{INTERFACE, t},
 };
 
-const SETTINGS: [&str; 3] = ["Voice Auto settings", "Voice Auto Einstellungen", "Настройки Voice Auto"];
+const SETTINGS: [&str; 3] = ["Dictaglot settings", "Dictaglot Einstellungen", "Настройки Dictaglot"];
 const ACCENT: Color32 = Color32::from_rgb(99, 91, 255);
 const LABELS: f32 = 130.0;
 
@@ -36,11 +36,11 @@ pub enum Page {
 
 impl Page {
     fn titles(self) -> &'static [&'static str] {
-        if self == Page::Main { &["Voice Auto"] } else { &SETTINGS }
+        if self == Page::Main { &["Dictaglot"] } else { &SETTINGS }
     }
 
     fn title(self) -> &'static str {
-        if self == Page::Main { "Voice Auto" } else { t(SETTINGS) }
+        if self == Page::Main { "Dictaglot" } else { t(SETTINGS) }
     }
 }
 

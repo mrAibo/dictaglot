@@ -1,4 +1,4 @@
-# Voice Auto
+# Dictaglot
 
 [English](README.md) · [Deutsch](README.de.md) · **Русский**
 
@@ -14,26 +14,26 @@
 
 ## Установка
 
-Скачайте файл для своей системы в разделе [Releases](https://github.com/mrAibo/voice-auto/releases).
+Скачайте файл для своей системы в разделе [Releases](../../releases).
 
 ### Windows
-Запустите `voice-auto.exe`, устанавливать ничего не нужно. Файл пока не подписан, поэтому SmartScreen может предупредить: «Подробнее» → «Выполнить в любом случае».
+Запустите `dictaglot.exe`, устанавливать ничего не нужно. Файл пока не подписан, поэтому SmartScreen может предупредить: «Подробнее» → «Выполнить в любом случае».
 
 ### Linux
 Для 64-битных компьютеров (x86-64), glibc 2.35 или новее.
 
 Ubuntu 22.04+, Debian 12+ и родственные системы:
 ```bash
-sudo apt install ./voice-auto-linux.deb
+sudo apt install ./dictaglot-linux.deb
 ```
-Затем откройте «Voice Auto» в меню программ.
+Затем откройте «Dictaglot» в меню программ.
 
-В других системах распакуйте `voice-auto-linux.tar.gz` и запустите `voice-auto`. Нужны библиотеки ALSA, OpenGL и `libxkbcommon-x11`.
+В других системах распакуйте `dictaglot-linux.tar.gz` и запустите `dictaglot`. Нужны библиотеки ALSA, OpenGL и `libxkbcommon-x11`.
 
 ### macOS
 macOS 11 или новее, Intel и Apple Silicon.
 
-1. Распакуйте `voice-auto-macos.zip` и перенесите «Voice Auto» в «Программы».
+1. Распакуйте `dictaglot-macos.zip` и перенесите «Dictaglot» в «Программы».
 2. Откройте программу. Она не заверена Apple, поэтому в первый раз macOS откажет. Зайдите в «Системные настройки → Конфиденциальность и безопасность» и нажмите «Всё равно открыть».
 3. Там же разрешите «Универсальный доступ», чтобы программа могла печатать, и «Микрофон».
 
@@ -78,7 +78,7 @@ Kubernetes
 
 **Windows.** В окна, запущенные от администратора, печатать нельзя: текст окажется в буфере обмена.
 
-**Linux.** В сеансе X11 работает всё. Wayland не даёт программам печатать в чужие окна и слушать клавиши. Там назначьте в настройках системы сочетание для команды `voice-auto --toggle` и вставляйте текст через `Ctrl+V`; `Esc` запись не отменяет. В GNOME для иконки в трее нужно расширение AppIndicator, в Ubuntu оно уже есть.
+**Linux.** В сеансе X11 работает всё. Wayland не даёт программам печатать в чужие окна и слушать клавиши. Там назначьте в настройках системы сочетание для команды `dictaglot --toggle` и вставляйте текст через `Ctrl+V`; `Esc` запись не отменяет. В GNOME для иконки в трее нужно расширение AppIndicator, в Ubuntu оно уже есть.
 
 **Linux и macOS.** Горячей клавишей могут быть пробел, буквы A–Z, цифры и F1–F24.
 
@@ -88,9 +88,9 @@ Kubernetes
 
 | Система | Папка |
 |---|---|
-| Windows | `%APPDATA%\VoiceAuto` |
-| Linux | `~/.local/share/VoiceAuto` |
-| macOS | `~/Library/Application Support/VoiceAuto` |
+| Windows | `%APPDATA%\Dictaglot` |
+| Linux | `~/.local/share/Dictaglot` |
+| macOS | `~/Library/Application Support/Dictaglot` |
 
 Модели скачиваются с [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR), каждый файл сверяется с известной контрольной суммой.
 
@@ -98,7 +98,7 @@ Kubernetes
 
 1. Снимите в настройках «Запускать при входе в систему».
 2. Выйдите из программы через меню в трее.
-3. Удалите её: файл `voice-auto.exe`, `sudo apt remove voice-auto` или «Voice Auto» из «Программ».
+3. Удалите её: файл `dictaglot.exe`, `sudo apt remove dictaglot` или «Dictaglot» из «Программ».
 4. Удалите папку с данными из таблицы выше.
 
 ## Сборка из исходников
@@ -126,4 +126,4 @@ GitHub собирает и проверяет все три версии для 
 
 ## Лицензия
 
-Voice Auto — [MIT](LICENSE). Распознавание — [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. Модели TinyASR (Telegram) обучены в том числе на YODAS (CC BY 3.0).
+Dictaglot — [MIT](LICENSE). Распознавание — [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. Модели TinyASR (Telegram) обучены в том числе на YODAS (CC BY 3.0).

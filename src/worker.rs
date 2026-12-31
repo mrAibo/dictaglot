@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
-use voice_auto::{audio::Resampler, engine, engine::Engine, store, text::t, words::Dictionary};
+use dictaglot::{audio::Resampler, engine, engine::Engine, store, text::t, words::Dictionary};
 
 const VK_ESCAPE: u16 = 0x1B;
 
@@ -88,7 +88,7 @@ fn note(shared: &Shared, text: Result<&str, &str>) {
 fn load(engine: &mut Engine, s: &store::Settings) -> Result<(), String> {
     let dir = store::dir().join("models");
     if engine::files(&s.langs).iter().any(|f| !store::present(&dir, f)) {
-        let text = ["Open Voice Auto and download the models", "Öffnen Sie Voice Auto und laden Sie die Modelle", "Откройте Voice Auto и скачайте модели"];
+        let text = ["Open Dictaglot and download the models", "Öffnen Sie Dictaglot und laden Sie die Modelle", "Откройте Dictaglot и скачайте модели"];
         return Err(t(text).into());
     }
     engine.load(&dir, &s.langs)

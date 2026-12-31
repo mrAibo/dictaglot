@@ -11,7 +11,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant, SystemTime},
 };
-use voice_auto::{
+use dictaglot::{
     store::{self, Hotkey},
     text::t,
 };
@@ -320,7 +320,7 @@ unsafe fn tray(hwnd: HWND, action: NOTIFY_ICON_MESSAGE, hotkey: Hotkey) {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as *const u16);
-        for (d, s) in data.szTip.iter_mut().zip(wide(&format!("Voice Auto: {}", system::hotkey_name(hotkey)))) {
+        for (d, s) in data.szTip.iter_mut().zip(wide(&format!("Dictaglot: {}", system::hotkey_name(hotkey)))) {
             *d = s;
         }
         Shell_NotifyIconW(action, &data);
@@ -339,7 +339,7 @@ unsafe fn menu(hwnd: HWND, stage: Stage, hotkey: Hotkey) {
             // after the tab: the key, at the right edge
             (1, format!("{start}\t{}", system::hotkey_name(hotkey)).as_str()),
             (2, t(["Copy the last text", "Letzten Text kopieren", "Скопировать последний текст"])),
-            (5, t(["Open Voice Auto", "Voice Auto öffnen", "Открыть Voice Auto"])),
+            (5, t(["Open Dictaglot", "Dictaglot öffnen", "Открыть Dictaglot"])),
             (3, t(["Settings…", "Einstellungen…", "Настройки…"])),
             (4, t(["Quit", "Beenden", "Выход"])),
         ] {
@@ -415,7 +415,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 pub fn run() {
     unsafe {
         SetProcessDPIAware();
-        CreateMutexW(std::ptr::null(), 0, wide("Local\\VoiceAutoAgent").as_ptr());
+        CreateMutexW(std::ptr::null(), 0, wide("Local\\DictaglotAgent").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             open("--window");
             return;
@@ -433,7 +433,7 @@ pub fn run() {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             class.as_ptr(),
-            wide("Voice Auto Agent").as_ptr(),
+            wide("Dictaglot Agent").as_ptr(),
             WS_POPUP,
             0,
             0,

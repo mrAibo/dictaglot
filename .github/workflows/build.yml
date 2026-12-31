@@ -20,14 +20,14 @@ jobs:
       - run: cargo build --release --locked
       - name: The program starts and keeps running
         run: |
-          $p = Start-Process target/release/voice-auto.exe -PassThru
+          $p = Start-Process target/release/dictaglot.exe -PassThru
           Start-Sleep 5
           if ($p.HasExited) { throw "exited with $($p.ExitCode)" }
           Stop-Process $p
       - uses: actions/upload-artifact@v4
         with:
-          name: voice-auto-windows
-          path: target/release/voice-auto.exe
+          name: dictaglot-windows
+          path: target/release/dictaglot.exe
           if-no-files-found: error
 
   linux:
@@ -42,14 +42,14 @@ jobs:
       - run: cargo build --release --locked && packaging/linux.sh
       - name: The package installs, the program starts and keeps running
         run: |
-          sudo apt-get install -y ./dist/voice-auto-linux.deb
-          timeout 8 xvfb-run voice-auto || [ $? = 124 ]
+          sudo apt-get install -y ./dist/dictaglot-linux.deb
+          timeout 8 xvfb-run dictaglot || [ $? = 124 ]
       - uses: actions/upload-artifact@v4
         with:
-          name: voice-auto-linux
+          name: dictaglot-linux
           path: |
-            dist/voice-auto-linux.deb
-            dist/voice-auto-linux.tar.gz
+            dist/dictaglot-linux.deb
+            dist/dictaglot-linux.tar.gz
           if-no-files-found: error
 
   macos:
@@ -63,16 +63,16 @@ jobs:
       - run: packaging/macos.sh
       - name: The program starts and keeps running
         run: |
-          open "dist/Voice Auto.app"
+          open "dist/Dictaglot.app"
           sleep 8
-          pgrep -x voice-auto
-          "dist/Voice Auto.app/Contents/MacOS/voice-auto" --toggle
+          pgrep -x dictaglot
+          "dist/Dictaglot.app/Contents/MacOS/dictaglot" --toggle
           sleep 3
-          pgrep -x voice-auto
+          pgrep -x dictaglot
       - uses: actions/upload-artifact@v4
         with:
-          name: voice-auto-macos
-          path: dist/voice-auto-macos.zip
+          name: dictaglot-macos
+          path: dist/dictaglot-macos.zip
           if-no-files-found: error
 
   release:
@@ -86,7 +86,7 @@ jobs:
         with:
           merge-multiple: true
       - run: |
-          sha256sum voice-auto* > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" voice-auto* SHA256SUMS --repo "$GITHUB_REPOSITORY" --generate-notes
+          sha256sum dictaglot* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" dictaglot* SHA256SUMS --repo "$GITHUB_REPOSITORY" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

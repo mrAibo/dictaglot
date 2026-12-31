@@ -1,4 +1,4 @@
-# Voice Auto
+# Dictaglot
 
 [English](README.md) · **Deutsch** · [Русский](README.ru.md)
 
@@ -14,26 +14,26 @@ Diktieren in jedes Fenster unter Windows, Linux und macOS. Tastenkürzel drücke
 
 ## Installation
 
-Laden Sie die Datei für Ihr System unter [Releases](https://github.com/mrAibo/voice-auto/releases) herunter.
+Laden Sie die Datei für Ihr System unter [Releases](../../releases) herunter.
 
 ### Windows
-Starten Sie `voice-auto.exe`, eine Installation ist nicht nötig. Die Datei ist noch nicht signiert, deshalb kann SmartScreen warnen: „Weitere Informationen“ → „Trotzdem ausführen“.
+Starten Sie `dictaglot.exe`, eine Installation ist nicht nötig. Die Datei ist noch nicht signiert, deshalb kann SmartScreen warnen: „Weitere Informationen“ → „Trotzdem ausführen“.
 
 ### Linux
 Für 64-Bit-PCs (x86-64), glibc 2.35 oder neuer.
 
 Ubuntu 22.04+, Debian 12+ und verwandte Systeme:
 ```bash
-sudo apt install ./voice-auto-linux.deb
+sudo apt install ./dictaglot-linux.deb
 ```
-Öffnen Sie danach „Voice Auto“ im Anwendungsmenü.
+Öffnen Sie danach „Dictaglot“ im Anwendungsmenü.
 
-Auf anderen Systemen entpacken Sie `voice-auto-linux.tar.gz` und starten `voice-auto`. Gebraucht werden die Bibliotheken ALSA, OpenGL und `libxkbcommon-x11`.
+Auf anderen Systemen entpacken Sie `dictaglot-linux.tar.gz` und starten `dictaglot`. Gebraucht werden die Bibliotheken ALSA, OpenGL und `libxkbcommon-x11`.
 
 ### macOS
 macOS 11 oder neuer, Intel und Apple Silicon.
 
-1. Entpacken Sie `voice-auto-macos.zip` und ziehen Sie „Voice Auto“ in den Ordner „Programme“.
+1. Entpacken Sie `dictaglot-macos.zip` und ziehen Sie „Dictaglot“ in den Ordner „Programme“.
 2. Öffnen Sie das Programm. Es ist nicht von Apple beglaubigt, deshalb lehnt macOS den ersten Start ab. Klicken Sie unter „Systemeinstellungen → Datenschutz & Sicherheit“ auf „Dennoch öffnen“.
 3. Erlauben Sie dort auch „Bedienungshilfen“, damit das Programm tippen kann, und „Mikrofon“.
 
@@ -78,7 +78,7 @@ Eine Zeile mit `=` ersetzt das Gehörte durch die gewünschte Schreibweise. Eine
 
 **Windows.** In Fenster, die als Administrator laufen, kann nicht getippt werden; der Text kommt in die Zwischenablage.
 
-**Linux.** In einer X11-Sitzung funktioniert alles. Wayland lässt Programme weder in fremde Fenster tippen noch auf Tasten hören. Legen Sie dort in den Systemeinstellungen ein Kürzel für den Befehl `voice-auto --toggle` an und fügen Sie den Text mit `Strg+V` ein; `Esc` bricht die Aufnahme dort nicht ab. Unter GNOME braucht das Symbol im Infobereich die Erweiterung AppIndicator, Ubuntu bringt sie mit.
+**Linux.** In einer X11-Sitzung funktioniert alles. Wayland lässt Programme weder in fremde Fenster tippen noch auf Tasten hören. Legen Sie dort in den Systemeinstellungen ein Kürzel für den Befehl `dictaglot --toggle` an und fügen Sie den Text mit `Strg+V` ein; `Esc` bricht die Aufnahme dort nicht ab. Unter GNOME braucht das Symbol im Infobereich die Erweiterung AppIndicator, Ubuntu bringt sie mit.
 
 **Linux und macOS.** Als Tastenkürzel gehen Leertaste, A–Z, Ziffern und F1–F24.
 
@@ -88,9 +88,9 @@ Modelle, Einstellungen und Wörterbuch liegen in einem Ordner:
 
 | System | Ordner |
 |---|---|
-| Windows | `%APPDATA%\VoiceAuto` |
-| Linux | `~/.local/share/VoiceAuto` |
-| macOS | `~/Library/Application Support/VoiceAuto` |
+| Windows | `%APPDATA%\Dictaglot` |
+| Linux | `~/.local/share/Dictaglot` |
+| macOS | `~/Library/Application Support/Dictaglot` |
 
 Die Modelle kommen von [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR), jede Datei wird mit einer bekannten Prüfsumme verglichen.
 
@@ -98,7 +98,7 @@ Die Modelle kommen von [Hugging Face](https://huggingface.co/TelegramMessenger/T
 
 1. Schalten Sie in den Einstellungen „Beim Anmelden starten“ aus.
 2. Beenden Sie das Programm über das Menü im Infobereich.
-3. Löschen Sie es: die Datei `voice-auto.exe`, `sudo apt remove voice-auto` oder „Voice Auto“ im Ordner „Programme“.
+3. Löschen Sie es: die Datei `dictaglot.exe`, `sudo apt remove dictaglot` oder „Dictaglot“ im Ordner „Programme“.
 4. Löschen Sie den Datenordner aus der Tabelle oben.
 
 ## Aus dem Quellcode bauen
@@ -126,4 +126,4 @@ Die Windows-Datei ist **noch nicht signiert**; ein Antrag bei SignPath Foundatio
 
 ## Lizenz
 
-Voice Auto: [MIT](LICENSE). Erkennung: [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. Die TinyASR-Modelle (Telegram) wurden unter anderem mit YODAS (CC BY 3.0) trainiert.
+Dictaglot: [MIT](LICENSE). Erkennung: [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. Die TinyASR-Modelle (Telegram) wurden unter anderem mit YODAS (CC BY 3.0) trainiert.

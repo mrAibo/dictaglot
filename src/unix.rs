@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering::Relaxed},
     },
 };
-use voice_auto::{
+use dictaglot::{
     store::{self, Hotkey, Settings},
     text,
 };
@@ -374,8 +374,8 @@ mod os {
             c => s + c.encode_utf8(&mut [0; 4]),
         });
         Some((
-            config.join("autostart/voice-auto.desktop"),
-            format!("[Desktop Entry]\nType=Application\nName=Voice Auto\nExec=\"{exe}\"\n"),
+            config.join("autostart/dictaglot.desktop"),
+            format!("[Desktop Entry]\nType=Application\nName=Dictaglot\nExec=\"{exe}\"\n"),
         ))
     }
 }
@@ -436,18 +436,18 @@ mod os {
 
     pub fn refusal() -> &'static str {
         t([
-            "Allow Voice Auto under Accessibility",
-            "Erlauben Sie Voice Auto unter Bedienungshilfen",
-            "Разрешите Voice Auto в «Универсальном доступе»",
+            "Allow Dictaglot under Accessibility",
+            "Erlauben Sie Dictaglot unter Bedienungshilfen",
+            "Разрешите Dictaglot в «Универсальном доступе»",
         ])
     }
 
     pub fn system_note() -> Option<String> {
         refuses_input(0).then(|| {
             t([
-                "To type text, allow Voice Auto in System Settings → Privacy & Security → Accessibility.",
-                "Zum Schreiben erlauben Sie Voice Auto unter Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen.",
-                "Чтобы вводить текст, разрешите Voice Auto: Системные настройки → Конфиденциальность и безопасность → Универсальный доступ.",
+                "To type text, allow Dictaglot in System Settings → Privacy & Security → Accessibility.",
+                "Zum Schreiben erlauben Sie Dictaglot unter Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen.",
+                "Чтобы вводить текст, разрешите Dictaglot: Системные настройки → Конфиденциальность и безопасность → Универсальный доступ.",
             ])
             .into()
         })
@@ -460,10 +460,10 @@ mod os {
     pub fn autostart_file() -> Option<(PathBuf, String)> {
         let exe = exe()?.replace('&', "&amp;").replace('<', "&lt;");
         Some((
-            std::env::home_dir()?.join("Library/LaunchAgents/io.github.mraibo.voice-auto.plist"),
+            std::env::home_dir()?.join("Library/LaunchAgents/io.github.mraibo.dictaglot.plist"),
             format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n\
-                 <key>Label</key><string>io.github.mraibo.voice-auto</string>\n\
+                 <key>Label</key><string>io.github.mraibo.dictaglot</string>\n\
                  <key>ProgramArguments</key><array><string>{exe}</string></array>\n\
                  <key>RunAtLoad</key><true/>\n</dict></plist>\n"
             ),
@@ -493,7 +493,7 @@ mod tests {
         let line = "Съешь ещё этих мягких французских булок, да выпей чаю. Größe: ÄÖÜß, 100 % — «да»! \
                     The quick brown fox JUMPS over (a) lazy-dog; ЭХ, ЖЧУЪ? Zażółć gęślą jaźń, 你好 €5 @ #1"
             .repeat(2);
-        let file = std::env::temp_dir().join("voice-auto-typed");
+        let file = std::env::temp_dir().join("dictaglot-typed");
         let save = format!("stty -icanon; head -n 1 > {}", file.display());
         let mut xterm = std::process::Command::new("xterm").args(["-u8", "-e", "sh", "-c", &save]).env("LC_ALL", "C.UTF-8").spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_secs(2));
