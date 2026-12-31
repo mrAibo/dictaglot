@@ -1,7 +1,8 @@
 //! The resident process: one hidden-until-needed window that owns the tray icon, the hotkeys and
 //! the indicator.
 use crate::{
-    win::{self, foreground, wide},
+    system::{self, WM_CHOOSING, foreground, wide},
+    window::open,
     worker::{self, Msg, Shared, Stage, Status},
 };
 use std::{
@@ -22,9 +23,6 @@ use windows_sys::Win32::{
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
-/// From the settings window: 1 while the user chooses a hotkey, which must not start a recording; then 0.
-pub const WM_CHOOSING: u32 = WM_APP + 2;
-pub const CLASS: &str = "VoiceAutoAgent";
 const HOTKEY: i32 = 1;
 const ESCAPE: i32 = 2;
 const W: i32 = 520;
@@ -62,21 +60,6 @@ thread_local! {
     static TASKBAR: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Opens "--window" or "--settings".
-pub fn open(window: &str) {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).arg(window).spawn();
-    }
-}
-
-fn stamp() -> Option<SystemTime> {
-    let dir = store::dir();
-    [store::SETTINGS, store::DICTIONARY, "models"]
-        .iter()
-        .filter_map(|n| std::fs::metadata(dir.join(n)).and_then(|m| m.modified()).ok())
-        .max()
-}
-
 /// The tray and its popups take the focus on a click; nobody dictates into them.
 fn is_shell(window: HWND) -> bool {
     let mut name = [0u16; 64];
@@ -89,9 +72,9 @@ fn is_shell(window: HWND) -> bool {
 
 impl Agent {
     fn read_settings(&mut self, hwnd: HWND) {
-        self.stamp = stamp();
+        self.stamp = store::stamp();
         self.settings = store::Settings::load();
-        win::apply_language(&self.settings);
+        system::apply_language(&self.settings);
         let Hotkey { mods, key } = self.settings.hotkey;
         unsafe {
             UnregisterHotKey(hwnd, HOTKEY);
@@ -108,25 +91,14 @@ impl Agent {
 
     /// Starts or stops a recording.
     fn toggle(&mut self, hwnd: HWND, held: Option<u16>) {
-        let mut status = self.shared.lock().unwrap();
-        let msg = match status.stage {
-            Stage::Finishing => return,
-            Stage::Starting | Stage::Recording => Msg::Toggle,
-            Stage::Idle => {
-                // shown at once, even if the models are still loading
-                *status = Status { stage: Stage::Starting, ..Default::default() };
-                held.map_or(Msg::Toggle, Msg::Hold)
-            }
-        };
-        drop(status);
-        let _ = self.tx.send(msg);
+        worker::toggle(&self.shared, &self.tx, held);
         self.tick(hwnd);
     }
 
     fn tick(&mut self, hwnd: HWND) {
         if self.checked.elapsed() > Duration::from_secs(1) {
             self.checked = Instant::now();
-            if stamp() != self.stamp {
+            if store::stamp() != self.stamp {
                 self.read_settings(hwnd);
                 unsafe { tray(hwnd, NIM_MODIFY, self.settings.hotkey) };
             }
@@ -348,7 +320,7 @@ unsafe fn tray(hwnd: HWND, action: NOTIFY_ICON_MESSAGE, hotkey: Hotkey) {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as *const u16);
-        for (d, s) in data.szTip.iter_mut().zip(wide(&format!("Voice Auto: {}", win::hotkey_name(hotkey)))) {
+        for (d, s) in data.szTip.iter_mut().zip(wide(&format!("Voice Auto: {}", system::hotkey_name(hotkey)))) {
             *d = s;
         }
         Shell_NotifyIconW(action, &data);
@@ -365,7 +337,7 @@ unsafe fn menu(hwnd: HWND, stage: Stage, hotkey: Hotkey) {
         let menu = CreatePopupMenu();
         for (id, label) in [
             // after the tab: the key, at the right edge
-            (1, format!("{start}\t{}", win::hotkey_name(hotkey)).as_str()),
+            (1, format!("{start}\t{}", system::hotkey_name(hotkey)).as_str()),
             (2, t(["Copy the last text", "Letzten Text kopieren", "Скопировать последний текст"])),
             (5, t(["Open Voice Auto", "Voice Auto öffnen", "Открыть Voice Auto"])),
             (3, t(["Settings…", "Einstellungen…", "Настройки…"])),
@@ -449,7 +421,7 @@ pub fn run() {
             return;
         }
         let instance = GetModuleHandleW(std::ptr::null());
-        let class = wide(CLASS);
+        let class = wide(system::CLASS);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,

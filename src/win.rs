@@ -1,4 +1,5 @@
-//! Small helpers over WinAPI.
+//! Small helpers over WinAPI. `unix.rs` has the same functions for the other systems.
+use eframe::egui;
 use voice_auto::{
     store::{Hotkey, Settings},
     text,
@@ -10,9 +11,63 @@ use windows_sys::Win32::{
     System::{DataExchange::*, Memory::*, Registry::*, Threading::*},
     UI::{
         Input::KeyboardAndMouse::*,
-        WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+        WindowsAndMessaging::*,
     },
 };
+
+pub type Window = HWND;
+
+pub const PASTE: [&str; 3] = ["Paste the text with Ctrl+V", "Text mit Strg+V einfügen", "Вставьте текст: Ctrl+V"];
+/// Segoe UI, as the rest of Windows: regular and bold.
+pub const FONTS: [&str; 2] = ["segoeui.ttf", "seguisb.ttf"];
+
+/// From the settings window: 1 while the user chooses a hotkey, which must not start a recording; then 0.
+pub const WM_CHOOSING: u32 = WM_APP + 2;
+pub const CLASS: &str = "VoiceAutoAgent";
+
+pub fn font_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default()).join("Fonts")
+}
+
+/// The East Asian fonts.
+pub fn extra_fonts(langs: &[String]) -> &'static [&'static str] {
+    let asian = langs.iter().any(|l| l.starts_with("zh") || matches!(l.as_str(), "yue" | "ja" | "ko"));
+    if asian { &["msyh.ttc", "malgun.ttf"] } else { &[] }
+}
+
+/// While the user chooses a hotkey the agent must not act on the old one.
+pub fn tell_agent(choosing: bool) {
+    unsafe {
+        let agent = FindWindowW(wide(CLASS).as_ptr(), std::ptr::null());
+        if !agent.is_null() {
+            PostMessageW(agent, WM_CHOOSING, choosing as usize, 0);
+        }
+    }
+}
+
+/// Brings the window with one of these titles to the front, if it is open.
+pub fn raise(titles: &[&str]) -> bool {
+    titles.iter().any(|title| unsafe {
+        let open = FindWindowW(std::ptr::null(), wide(title).as_ptr());
+        if !open.is_null() {
+            ShowWindow(open, SW_RESTORE);
+            SetForegroundWindow(open);
+        }
+        !open.is_null()
+    })
+}
+
+/// Windows finds the window by itself.
+pub fn listen_raise(_: &[&str], _: &egui::Context) {}
+
+/// What the user must know or do on this system.
+pub fn system_note() -> Option<String> {
+    None
+}
+
+pub fn refusal() -> &'static str {
+    text::t(["The window refuses input", "Das Fenster nimmt keine Eingaben an", "Окно не принимает ввод"])
+}
 
 /// The interface language: as chosen, else as in Windows.
 pub fn apply_language(s: &Settings) {
@@ -24,13 +79,13 @@ pub fn apply_language(s: &Settings) {
 }
 
 /// The key that is down, modifiers and mouse buttons aside.
-pub fn pressed_key() -> Option<u16> {
+pub fn pressed_key(_: &egui::Context) -> Option<u16> {
     let modifier = |key: &u16| matches!(key, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
     (0x08..=0xFE).filter(|key| !modifier(key)).find(|&key| down(key))
 }
 
 /// The modifiers that are down, as in `Hotkey`.
-pub fn modifiers() -> u32 {
+pub fn modifiers(_: &egui::Context) -> u32 {
     [(VK_MENU, 1), (VK_CONTROL, 2), (VK_SHIFT, 4), (VK_LWIN, 8), (VK_RWIN, 8)]
         .into_iter()
         .filter(|(key, _)| down(*key))

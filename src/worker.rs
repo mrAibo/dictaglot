@@ -1,13 +1,14 @@
 //! The recognition thread. Audio is queued without limit, so a slow moment delays the text
 //! instead of breaking the recording.
-use crate::win;
+use crate::system::{self, Window};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 use voice_auto::{audio::Resampler, engine, engine::Engine, store, text::t, words::Dictionary};
-use windows_sys::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::VK_ESCAPE};
+
+const VK_ESCAPE: u16 = 0x1B;
 
 pub enum Msg {
     Toggle,
@@ -62,6 +63,21 @@ impl Status {
     }
 }
 
+/// Starts or stops a recording. `held`: the key to watch in "hold to talk" mode.
+pub fn toggle(shared: &Shared, tx: &mpsc::Sender<Msg>, held: Option<u16>) {
+    let mut status = shared.lock().unwrap();
+    let msg = match status.stage {
+        Stage::Finishing => return,
+        Stage::Starting | Stage::Recording => Msg::Toggle,
+        Stage::Idle => {
+            // shown at once, even if the models are still loading
+            *status = Status { stage: Stage::Starting, ..Default::default() };
+            held.map_or(Msg::Toggle, Msg::Hold)
+        }
+    };
+    let _ = tx.send(msg);
+}
+
 /// Ends the recording, if any, and tells how it went.
 fn note(shared: &Shared, text: Result<&str, &str>) {
     let mut s = shared.lock().unwrap();
@@ -99,7 +115,7 @@ pub fn run(rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>, shared: Shared) {
                 continue;
             }
             Msg::CopyLast => {
-                if !last.is_empty() && win::copy(&last) {
+                if !last.is_empty() && system::copy(&last) {
                     note(&shared, Ok(t(["Copied", "Kopiert", "Скопировано"])));
                 }
                 continue;
@@ -107,7 +123,7 @@ pub fn run(rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>, shared: Shared) {
             Msg::Audio(_) | Msg::AudioLost => continue,
         };
         // taken now: the user may switch windows while the microphone opens
-        let target = win::foreground();
+        let target = system::foreground();
         // answer the key at once; the microphone takes a moment
         *shared.lock().unwrap() = Status { stage: Stage::Starting, ..Default::default() };
         let s = store::Settings::load();
@@ -125,9 +141,9 @@ pub fn run(rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>, shared: Shared) {
 pub fn microphone(name: &str, tx: mpsc::Sender<Msg>) -> Result<(cpal::Stream, u32), String> {
     let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", t(["Microphone", "Mikrofon", "Микрофон"]));
     let host = cpal::default_host();
-    let device = host
-        .input_devices()
-        .ok()
+    // listing the devices can take seconds on Linux, so not without need
+    let named = if name.is_empty() { None } else { host.input_devices().ok() };
+    let device = named
         .and_then(|mut d| d.find(|d| d.name().is_ok_and(|n| n == name)))
         .or_else(|| host.default_input_device())
         .ok_or(t(["No microphone found", "Kein Mikrofon gefunden", "Микрофон не найден"]))?;
@@ -181,7 +197,7 @@ pub fn loudness(x: &[f32]) -> f32 {
 
 /// Where the words go. Typing stops for good once it is impossible: `lost` says why.
 struct Output {
-    target: HWND,
+    target: Window,
     typed: usize,
     lost: Option<&'static str>,
 }
@@ -189,13 +205,13 @@ struct Output {
 impl Output {
     fn send(&mut self, text: &str) {
         // Held Ctrl/Alt would turn typed letters into shortcuts.
-        if self.lost.is_some() || text.len() == self.typed || win::modifiers_down() {
+        if self.lost.is_some() || text.len() == self.typed || system::modifiers_down() {
             return;
         }
-        if win::foreground() != self.target {
+        if system::foreground() != self.target {
             self.lost = Some(t(["The window changed", "Das Fenster hat gewechselt", "Окно сменилось"]));
-        } else if win::refuses_input(self.target) || !win::type_text(&text[self.typed..]) {
-            self.lost = Some(t(["The window refuses input", "Das Fenster nimmt keine Eingaben an", "Окно не принимает ввод"]));
+        } else if system::refuses_input(self.target) || !system::type_text(&text[self.typed..]) {
+            self.lost = Some(system::refusal());
         } else {
             self.typed = text.len();
         }
@@ -208,7 +224,7 @@ fn record(
     engine: &Engine,
     s: &store::Settings,
     (stream, rate): (cpal::Stream, u32),
-    target: HWND,
+    target: Window,
     held: Option<u16>,
     rx: &mpsc::Receiver<Msg>,
     tx: &mpsc::Sender<Msg>,
@@ -226,14 +242,14 @@ fn record(
     let mut unplugged = false;
     loop {
         // The agent hears Esc as a hotkey, but not while the keys of "hold to talk" are down.
-        if shared.lock().unwrap().cancel || win::down(VK_ESCAPE) {
+        if shared.lock().unwrap().cancel || system::down(VK_ESCAPE) {
             let text = format!("{} {}", tr.text(), tr.preview()).trim().to_string();
             if !text.is_empty() {
                 *last = text;
             }
             return Ok(t(["Cancelled", "Abgebrochen", "Отменено"]));
         }
-        if held.is_some_and(|key| !win::down(key)) || start.elapsed().as_secs() >= LIMIT {
+        if held.is_some_and(|key| !system::down(key)) || start.elapsed().as_secs() >= LIMIT {
             break;
         }
         match rx.recv_timeout(Duration::from_millis(30)) {
@@ -276,7 +292,7 @@ fn record(
     }
     let text = tr.finish();
     let wait = Instant::now();
-    while win::modifiers_down() && wait.elapsed() < Duration::from_secs(2) {
+    while system::modifiers_down() && wait.elapsed() < Duration::from_secs(2) {
         std::thread::sleep(Duration::from_millis(20));
     }
     out.send(&text);
@@ -290,8 +306,8 @@ fn record(
     }
     if !rest.is_empty() {
         let why = out.lost.unwrap_or(t(["Ctrl, Alt or Shift was held down", "Strg, Alt oder Umschalt war gedrückt", "Были зажаты Ctrl, Alt или Shift"]));
-        let how = if win::copy(&rest) {
-            t(["Paste the text with Ctrl+V", "Text mit Strg+V einfügen", "Вставьте текст: Ctrl+V"])
+        let how = if system::copy(&rest) {
+            t(system::PASTE)
         } else {
             t(["Copy the text from the tray menu", "Text im Infobereich-Menü kopieren", "Скопируйте текст из меню в трее"])
         };

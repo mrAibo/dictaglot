@@ -8,7 +8,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 /// A key with the modifiers of RegisterHotKey: 1 Alt, 2 Ctrl, 4 Shift, 8 Win.
@@ -113,12 +113,27 @@ impl Settings {
     }
 }
 
-/// %APPDATA%\VoiceAuto
+/// %APPDATA%\VoiceAuto; ~/Library/Application Support/VoiceAuto; ~/.local/share/VoiceAuto
 pub fn dir() -> PathBuf {
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("VoiceAuto")
+    let home = |path: &str| std::env::home_dir().map(|h| h.join(path));
+    if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        home("Library/Application Support")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or(home(".local/share"))
+    }
+    .unwrap_or_else(std::env::temp_dir)
+    .join("VoiceAuto")
+}
+
+/// Changes when the settings, the dictionary or the models do.
+pub fn stamp() -> Option<SystemTime> {
+    let dir = dir();
+    [SETTINGS, DICTIONARY, "models"]
+        .iter()
+        .filter_map(|n| fs::metadata(dir.join(n)).and_then(|m| m.modified()).ok())
+        .max()
 }
 
 /// Replaces a file of `dir()` in one step: the other process never reads half of it.

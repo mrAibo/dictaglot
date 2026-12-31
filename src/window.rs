@@ -1,7 +1,7 @@
 //! The main window and the settings window, each a process of its own. Every change is saved at
 //! once; the agent and the other window pick it up.
 use crate::{
-    agent, win,
+    system,
     worker::{self, Msg},
 };
 use cpal::traits::{DeviceTrait, HostTrait};
@@ -15,7 +15,6 @@ use voice_auto::{
     store::{self, Hotkey},
     text::{INTERFACE, t},
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const SETTINGS: [&str; 3] = ["Voice Auto settings", "Voice Auto Einstellungen", "Настройки Voice Auto"];
 const ACCENT: Color32 = Color32::from_rgb(99, 91, 255);
@@ -148,7 +147,7 @@ impl App {
             ui.heading(text);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(t(["Settings", "Einstellungen", "Настройки"])).clicked() {
-                    agent::open("--settings");
+                    open("--settings");
                 }
             });
         });
@@ -159,13 +158,16 @@ impl App {
             let keep = t(["Keep this window open.", "Lassen Sie dieses Fenster offen.", "Не закрывайте это окно."]);
             ui.weak(format!("{} {of} {} MB. {keep}", done / 1_000_000, total.div_ceil(1_000_000)));
         } else if missing.is_empty() && !self.settings.langs.is_empty() {
-            let key = win::hotkey_name(self.settings.hotkey);
+            let key = system::hotkey_name(self.settings.hotkey);
             ui.label(RichText::new(key).size(22.0).family(FontFamily::Name("bold".into())));
             ui.label(if self.settings.hold {
                 t(["Hold while you speak. Esc cancels.", "Beim Sprechen halten. Esc bricht ab.", "Держите, пока говорите. Esc — отменить."])
             } else {
                 t(["Press to start and to finish. Esc cancels.", "Drücken zum Starten und Beenden. Esc bricht ab.", "Нажмите, чтобы начать и закончить. Esc — отменить."])
             });
+            if let Some(note) = system::system_note() {
+                ui.add(egui::Label::new(RichText::new(note).color(warn)).wrap());
+            }
         } else if !missing.is_empty() {
             ui.label(t(["Only once. After that it works without the internet.", "Nur einmal. Danach geht es ohne Internet.", "Один раз. Потом всё работает без интернета."]));
             ui.add_space(4.0);
@@ -233,18 +235,18 @@ impl App {
     /// Takes the next key pressed as the hotkey.
     fn choose_hotkey(&mut self, ctx: &egui::Context) {
         let Some(ready) = self.choosing else { return };
-        let key = win::pressed_key();
+        let key = system::pressed_key(ctx);
         if !ctx.input(|i| i.focused) || key == Some(0x1B) {
             self.stop_choosing();
         } else if !ready {
             // the click or key that pressed the button is not the answer
-            self.choosing = Some(key.is_none() && win::modifiers() == 0);
+            self.choosing = Some(key.is_none() && system::modifiers(ctx) == 0);
         } else if let Some(key) = key {
-            let hotkey = Hotkey { mods: win::modifiers(), key };
+            let hotkey = Hotkey { mods: system::modifiers(ctx), key };
             self.hotkey_error = if !hotkey.usable() {
                 self.choosing = Some(false);
                 t(["Add Ctrl, Alt or Win, or take F1 to F24", "Mit Strg, Alt oder Win, oder F1 bis F24", "Добавьте Ctrl, Alt или Win либо возьмите F1–F24"])
-            } else if !win::hotkey_free(hotkey) {
+            } else if !system::hotkey_free(hotkey) {
                 self.choosing = Some(false);
                 t(["Another program uses these keys", "Ein anderes Programm nutzt diese Tasten", "Это сочетание занято другой программой"])
             } else {
@@ -260,13 +262,13 @@ impl App {
     fn stop_choosing(&mut self) {
         if self.choosing.take().is_some() {
             self.hotkey_error = "";
-            tell_agent(0);
+            system::tell_agent(false);
         }
     }
 
     fn microphone(&mut self, ui: &mut egui::Ui) {
         let list = self.microphones.lock().unwrap().clone();
-        let system = t(["As in Windows", "Wie in Windows", "Как в Windows"]);
+        let system = t(["As in the system", "Wie im System", "Как в системе"]);
         let before = self.settings.microphone.clone();
         row(ui, t(["Microphone", "Mikrofon", "Микрофон"]), |ui| {
             let test = if self.trial.is_some() { t(["Stop", "Stopp", "Стоп"]) } else { t(["Test", "Testen", "Проверить"]) };
@@ -311,9 +313,9 @@ impl App {
                     t(["Speak: the bar should move", "Sprechen Sie: Der Balken soll sich bewegen", "Говорите: полоска должна двигаться"])
                 } else {
                     t([
-                        "Silence. Check the microphone and its privacy settings in Windows",
-                        "Stille. Prüfen Sie das Mikrofon und die Datenschutzeinstellungen von Windows",
-                        "Тишина. Проверьте микрофон и доступ к нему в параметрах Windows",
+                        "Silence. Check the microphone and its privacy settings of the system",
+                        "Stille. Prüfen Sie das Mikrofon und seine Freigabe im System",
+                        "Тишина. Проверьте микрофон и доступ к нему в настройках системы",
                     ])
                 });
             });
@@ -344,7 +346,7 @@ impl App {
             let label = if self.choosing.is_some() {
                 t(["Press the new keys, Esc keeps the old", "Neue Tasten drücken, Esc behält die alten", "Нажмите новые клавиши, Esc — оставить"]).to_string()
             } else {
-                win::hotkey_name(self.settings.hotkey)
+                system::hotkey_name(self.settings.hotkey)
             };
             let button = Button::new(label).min_size([ui.available_width(), 0.0].into());
             let response = ui.add(button).on_hover_text(t(["Click to change", "Zum Ändern klicken", "Нажмите, чтобы изменить"]));
@@ -353,7 +355,7 @@ impl App {
                 response.surrender_focus();
                 self.choosing = Some(false);
                 self.hotkey_error = "";
-                tell_agent(1);
+                system::tell_agent(true);
             }
         });
         if !self.hotkey_error.is_empty() {
@@ -368,9 +370,9 @@ impl App {
         });
         self.microphone(ui);
         row(ui, t(["Startup", "Autostart", "Автозапуск"]), |ui| {
-            let label = t(["Start with Windows", "Mit Windows starten", "Запускать вместе с Windows"]);
-            if ui.checkbox(&mut self.autostart, label).changed() && !win::set_autostart(self.autostart) {
-                self.autostart = win::autostart();
+            let label = t(["Start when I sign in", "Beim Anmelden starten", "Запускать при входе в систему"]);
+            if ui.checkbox(&mut self.autostart, label).changed() && !system::set_autostart(self.autostart) {
+                self.autostart = system::autostart();
             }
         });
     }
@@ -409,13 +411,11 @@ impl App {
     }
 }
 
-/// While the user chooses a hotkey (1) the agent must not act on the old one.
-fn tell_agent(choosing: usize) {
-    unsafe {
-        let agent = FindWindowW(win::wide(agent::CLASS).as_ptr(), std::ptr::null());
-        if !agent.is_null() {
-            PostMessageW(agent, agent::WM_CHOOSING, choosing, 0);
-        }
+/// Opens "--window" or "--settings".
+pub fn open(window: &str) {
+    if let Ok(mut child) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(window).spawn()) {
+        // on Unix a process nobody waits for stays in the list after its end
+        std::thread::spawn(move || child.wait());
     }
 }
 
@@ -473,7 +473,7 @@ impl eframe::App for App {
         // the other window may have changed them
         self.settings = store::Settings::load();
         ctx.request_repaint_after(Duration::from_secs(1));
-        win::apply_language(&self.settings);
+        system::apply_language(&self.settings);
         if ctx.input(|i| i.viewport().title.as_deref() != Some(self.page.title())) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.page.title().into()));
         }
@@ -515,15 +515,8 @@ impl eframe::App for App {
 
 pub fn run(page: Page) {
     // one window of each kind is enough; it may have been opened in another language
-    for title in page.titles() {
-        unsafe {
-            let open = FindWindowW(std::ptr::null(), win::wide(title).as_ptr());
-            if !open.is_null() {
-                ShowWindow(open, SW_RESTORE);
-                SetForegroundWindow(open);
-                return;
-            }
-        }
+    if system::raise(page.titles()) {
+        return;
     }
     let dir = store::dir();
     let dictionary = std::fs::read_to_string(dir.join(store::DICTIONARY));
@@ -532,7 +525,7 @@ pub fn run(page: Page) {
         settings: store::Settings::load(),
         unreadable: dictionary.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound),
         dictionary: dictionary.unwrap_or_default(),
-        autostart: win::autostart(),
+        autostart: system::autostart(),
         microphones: Default::default(),
         trial: None,
         choosing: None,
@@ -543,7 +536,7 @@ pub fn run(page: Page) {
         error: String::new(),
         height: 0.0,
     };
-    win::apply_language(&app.settings);
+    system::apply_language(&app.settings);
     if !dir.join(store::SETTINGS).exists() {
         app.save(store::SETTINGS, &app.settings.format());
     }
@@ -564,9 +557,10 @@ pub fn run(page: Page) {
         page.title(),
         options,
         Box::new(|cc| {
+            system::listen_raise(page.titles(), &cc.egui_ctx);
             look(&cc.egui_ctx);
             add_fonts(&cc.egui_ctx, &app.settings.langs);
-            // Windows can take a second to list the microphones; the window doesn't wait for it
+            // the system can take a second to list the microphones; the window doesn't wait for it
             let (list, ctx) = (app.microphones.clone(), cc.egui_ctx.clone());
             if page == Page::Settings {
                 std::thread::spawn(move || {
@@ -583,7 +577,7 @@ pub fn run(page: Page) {
     );
 }
 
-/// Colours and sizes; dark or light as Windows is set.
+/// Colours and sizes; dark or light as the system is set.
 fn look(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::System);
     ctx.all_styles_mut(|style| {
@@ -629,19 +623,17 @@ fn look(ctx: &egui::Context) {
     });
 }
 
-/// Segoe UI, as the rest of Windows. The East Asian fonts are tens of megabytes, so they are read
-/// only if the user writes in these languages.
-fn add_fonts(ctx: &egui::Context, langs: &[String]) {
+/// The extra fonts are tens of megabytes, so they are read only for the languages that need them.
+pub fn add_fonts(ctx: &egui::Context, langs: &[String]) {
     let mut fonts = egui::FontDefinitions::default();
-    let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default()).join("Fonts");
+    let dir = system::font_dir();
     let mut read = |name: &str| {
         let bytes = std::fs::read(dir.join(name)).ok()?;
         fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
         Some(name.to_string())
     };
-    let asian = langs.iter().any(|l| l.starts_with("zh") || matches!(l.as_str(), "yue" | "ja" | "ko"));
-    let (regular, bold) = (read("segoeui.ttf"), read("seguisb.ttf"));
-    let more: Vec<String> = ["msyh.ttc", "malgun.ttf"].into_iter().filter(|_| asian).filter_map(read).collect();
+    let [regular, bold] = system::FONTS.map(&mut read);
+    let more: Vec<String> = system::extra_fonts(langs).iter().copied().filter_map(read).collect();
     let builtin = fonts.families[&FontFamily::Proportional].clone();
     let family = |first: &[Option<String>]| first.iter().flatten().chain(&builtin).chain(&more).cloned().collect();
     fonts.families.insert(FontFamily::Name("bold".into()), family(&[bold, regular.clone()]));
