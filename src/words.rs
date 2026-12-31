@@ -16,7 +16,8 @@ fn key(word: &str) -> String {
 impl Dictionary {
     pub fn parse(text: &str) -> Self {
         let mut d = Self::default();
-        for line in text.lines().map(str::trim) {
+        // Notepad may put a BOM first
+        for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -78,7 +79,7 @@ mod tests {
 
     #[test]
     fn replaces_and_waits_for_the_rest_of_a_phrase() {
-        let d = Dictionary::parse("дата гард = Data Guard\nOracle\n# x = y");
+        let d = Dictionary::parse("\u{feff}дата гард = Data Guard\nOracle\n# x = y");
         assert_eq!(d.terms, ["Oracle"]);
         assert_eq!(d.apply(&w("наш Дата"), 0, false), ("наш".into(), 1));
         assert_eq!(

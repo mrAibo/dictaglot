@@ -1,8 +1,12 @@
 //! Small helpers over WinAPI.
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, HWND},
-    System::{DataExchange::*, Memory::*, Registry::*},
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::GetForegroundWindow},
+    Foundation::{CloseHandle, GlobalFree, HANDLE, HWND},
+    Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+    System::{DataExchange::*, Memory::*, Registry::*, Threading::*},
+    UI::{
+        Input::KeyboardAndMouse::*,
+        WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    },
 };
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -23,7 +27,40 @@ pub fn modifiers_down() -> bool {
         .any(down)
 }
 
-/// Types `text` into the focused window. False if Windows refused (e.g. an elevated window).
+/// Whether a process runs as administrator; None if we may not even ask.
+fn elevated(process: HANDLE) -> Option<bool> {
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut info = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let size = size_of::<TOKEN_ELEVATION>() as u32;
+        let ok = GetTokenInformation(token, TokenElevation, (&raw mut info).cast(), size, &mut 0);
+        CloseHandle(token);
+        (ok != 0).then_some(info.TokenIsElevated != 0)
+    }
+}
+
+/// Windows drops input sent to an administrator's window, and SendInput does not report it.
+pub fn refuses_input(window: HWND) -> bool {
+    unsafe {
+        if elevated(GetCurrentProcess()) == Some(true) {
+            return false;
+        }
+        let mut id = 0;
+        GetWindowThreadProcessId(window, &mut id);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        if process.is_null() {
+            return true;
+        }
+        let refuses = elevated(process) != Some(false);
+        CloseHandle(process);
+        refuses
+    }
+}
+
+/// Types `text` into the focused window.
 pub fn type_text(text: &str) -> bool {
     let inputs: Vec<INPUT> = text
         .encode_utf16()

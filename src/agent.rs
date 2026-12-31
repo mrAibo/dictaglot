@@ -1,10 +1,15 @@
-//! The resident process: one hidden-until-needed window that owns the tray icon, the hotkey and
+//! The resident process: one hidden-until-needed window that owns the tray icon, the hotkeys and
 //! the indicator.
 use crate::{
-    win::wide,
-    worker::{self, Msg, Shared, Status},
+    win::{foreground, wide},
+    worker::{self, Msg, Shared, Stage, Status},
 };
-use std::{cell::RefCell, sync::mpsc, time::Instant, time::SystemTime};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    sync::mpsc,
+    time::{Duration, Instant, SystemTime},
+};
 use voice_auto::store;
 use windows_sys::Win32::{
     Foundation::*,
@@ -14,8 +19,22 @@ use windows_sys::Win32::{
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
-const W: i32 = 560;
-const H: i32 = 86;
+const HOTKEY: i32 = 1;
+const ESCAPE: i32 = 2;
+const W: i32 = 520;
+const H: i32 = 84;
+/// Bars of the level history, one per redraw.
+const BARS: usize = 54;
+
+// 0xRRGGBB
+const BACK: u32 = 0x16161F;
+const EDGE: u32 = 0x353547;
+const TEXT: u32 = 0xF0F0F8;
+const DIM: u32 = 0x9A9AB2;
+const ACCENT: u32 = 0x635BFF;
+const MINT: u32 = 0x70FFD6;
+const RED: u32 = 0xFF5263;
+const AMBER: u32 = 0xFFB84D;
 
 struct Agent {
     tx: mpsc::Sender<Msg>,
@@ -23,10 +42,19 @@ struct Agent {
     shown: Status,
     settings: store::Settings,
     stamp: Option<SystemTime>,
-    ticks: u32,
+    checked: Instant,
+    levels: VecDeque<f32>,
+    /// Esc is ours while a recording can be cancelled.
+    escape: bool,
+    /// The window the user worked in before the tray took the focus.
+    window: HWND,
 }
 
-thread_local!(static AGENT: RefCell<Option<Agent>> = const { RefCell::new(None) });
+thread_local! {
+    static AGENT: RefCell<Option<Agent>> = const { RefCell::new(None) };
+    /// The message Explorer sends when it (re)starts and has lost our icon.
+    static TASKBAR: Cell<u32> = const { Cell::new(0) };
+}
 
 fn open_settings() {
     if let Ok(exe) = std::env::current_exe() {
@@ -45,49 +73,97 @@ fn hotkey(i: usize) -> (HOT_KEY_MODIFIERS, u16) {
 
 fn stamp() -> Option<SystemTime> {
     let dir = store::dir();
-    ["settings.txt", "dictionary.txt", "models"]
+    [store::SETTINGS, store::DICTIONARY, "models"]
         .iter()
         .filter_map(|n| std::fs::metadata(dir.join(n)).and_then(|m| m.modified()).ok())
         .max()
 }
 
+/// The tray and its popups take the focus on a click; nobody dictates into them.
+fn is_shell(window: HWND) -> bool {
+    let mut name = [0u16; 64];
+    let n = unsafe { GetClassNameW(window, name.as_mut_ptr(), name.len() as i32) };
+    matches!(
+        String::from_utf16_lossy(&name[..n.max(0) as usize]).as_str(),
+        "" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland"
+    )
+}
+
 impl Agent {
     fn read_settings(&mut self, hwnd: HWND) {
         self.stamp = stamp();
-        self.settings = store::Settings::parse(
-            &std::fs::read_to_string(store::dir().join("settings.txt")).unwrap_or_default(),
-        );
+        self.settings = store::Settings::load();
         let (mods, key) = hotkey(self.settings.hotkey);
         unsafe {
-            UnregisterHotKey(hwnd, 1);
-            if RegisterHotKey(hwnd, 1, mods | MOD_NOREPEAT, key as u32) == 0 {
-                let mut s = self.shared.lock().unwrap();
-                s.note = "Горячая клавиша занята — выберите другую в настройках".into();
-                s.note_until = Some(Instant::now() + std::time::Duration::from_secs(8));
+            UnregisterHotKey(hwnd, HOTKEY);
+            if RegisterHotKey(hwnd, HOTKEY, mods | MOD_NOREPEAT, key as u32) == 0 {
+                self.shared.lock().unwrap().say(Err("Горячая клавиша занята, выберите другую в настройках"));
             }
         }
         let _ = self.tx.send(Msg::Reload);
     }
 
+    /// Starts or stops a recording.
+    fn toggle(&mut self, hwnd: HWND, held: Option<u16>) {
+        let mut status = self.shared.lock().unwrap();
+        let msg = match status.stage {
+            Stage::Finishing => return,
+            Stage::Starting | Stage::Recording => Msg::Toggle,
+            Stage::Idle => {
+                // shown at once, even if the models are still loading
+                *status = Status { stage: Stage::Starting, ..Default::default() };
+                held.map_or(Msg::Toggle, Msg::Hold)
+            }
+        };
+        drop(status);
+        let _ = self.tx.send(msg);
+        self.tick(hwnd);
+    }
+
     fn tick(&mut self, hwnd: HWND) {
-        self.ticks += 1;
-        if self.ticks % 20 == 0 && stamp() != self.stamp {
-            self.read_settings(hwnd);
+        if self.checked.elapsed() > Duration::from_secs(1) {
+            self.checked = Instant::now();
+            if stamp() != self.stamp {
+                self.read_settings(hwnd);
+                unsafe { tray(hwnd, NIM_MODIFY, self.settings.hotkey) };
+            }
+        }
+        let front = foreground();
+        if front != hwnd && !is_shell(front) {
+            self.window = front;
         }
         let mut status = self.shared.lock().unwrap().clone();
         if status.note_until.is_some_and(|t| t < Instant::now()) {
             status.note.clear();
         }
-        let visible = status.recording || !status.note.is_empty();
+        let escape = matches!(status.stage, Stage::Starting | Stage::Recording);
+        if status.stage == Stage::Recording {
+            self.levels.pop_front();
+            self.levels.push_back(status.level);
+        } else if status.stage == Stage::Starting {
+            self.levels = vec![0.0; BARS].into();
+        }
+        let visible = status.stage != Stage::Idle || !status.note.is_empty();
         unsafe {
-            if visible && status != self.shown {
-                if IsWindowVisible(hwnd) == 0 {
-                    place(hwnd);
-                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            if escape != self.escape {
+                self.escape = escape;
+                if escape {
+                    RegisterHotKey(hwnd, ESCAPE, MOD_NOREPEAT, VK_ESCAPE as u32);
+                } else {
+                    UnregisterHotKey(hwnd, ESCAPE);
                 }
-                InvalidateRect(hwnd, std::ptr::null(), 0);
-            } else if !visible && IsWindowVisible(hwnd) != 0 {
-                ShowWindow(hwnd, SW_HIDE);
+            }
+            let shown = IsWindowVisible(hwnd) != 0;
+            if visible && (!shown || status != self.shown || status.stage == Stage::Recording) {
+                if !shown {
+                    place(hwnd, self.window);
+                }
+                draw(hwnd, &status, &self.levels);
+            }
+            if visible != shown {
+                ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                // nothing moves while the indicator is hidden, so let the processor sleep
+                SetTimer(hwnd, 1, if visible { 33 } else { 200 }, None);
             }
         }
         self.shown = status;
@@ -103,11 +179,13 @@ unsafe fn scale(hwnd: HWND) -> f32 {
     }
 }
 
-/// Bottom centre of the work area.
-unsafe fn place(hwnd: HWND) {
+/// Bottom centre of the screen the user works on.
+unsafe fn place(hwnd: HWND, near: HWND) {
     unsafe {
-        let mut area: RECT = std::mem::zeroed();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(MonitorFromWindow(near, MONITOR_DEFAULTTOPRIMARY), &mut info);
+        let area = info.rcWork;
         let k = scale(hwnd);
         let (w, h) = ((W as f32 * k) as i32, (H as f32 * k) as i32);
         SetWindowPos(
@@ -119,110 +197,146 @@ unsafe fn place(hwnd: HWND) {
             h,
             SWP_NOACTIVATE,
         );
-        SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w, h, (24.0 * k) as i32, (24.0 * k) as i32), 1);
     }
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    r as u32 | (g as u32) << 8 | (b as u32) << 16
+/// How much of the pixel (x, y) a rounded box covers, 0..1: this is what makes the edges smooth.
+fn cover(x: usize, y: usize, [l, t, r, b]: [f32; 4], radius: f32) -> f32 {
+    let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+    let dx = (l + radius - x).max(x - r + radius);
+    let dy = (t + radius - y).max(y - b + radius);
+    let outside = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
+    (0.5 - outside).clamp(0.0, 1.0)
 }
 
-unsafe fn fill(dc: HDC, r: RECT, color: COLORREF) {
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        FillRect(dc, &r, brush);
-        DeleteObject(brush);
-    }
+fn mix(under: u32, over: u32, part: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |c, shift| {
+        let (a, b) = ((under >> shift & 255) as f32, (over >> shift & 255) as f32);
+        c | ((a + (b - a) * part) as u32) << shift
+    })
 }
 
-unsafe fn text(dc: HDC, s: &str, mut r: RECT, size: i32, color: COLORREF, flags: u32) {
-    unsafe {
-        let font = CreateFontW(
-            -size,
-            0,
-            0,
-            0,
-            500,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            0,
-            0,
-            CLEARTYPE_QUALITY as u32,
-            0,
-            wide("Segoe UI").as_ptr(),
-        );
-        let old = SelectObject(dc, font);
-        SetTextColor(dc, color);
-        SetBkMode(dc, TRANSPARENT as i32);
-        let w = wide(s);
-        DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(dc, old);
-        DeleteObject(font);
-    }
+/// The picture of the indicator: `k` screen pixels per unit.
+struct Canvas<'a> {
+    dc: HDC,
+    pixels: &'a mut [u32],
+    width: usize,
+    k: f32,
 }
 
-/// The end of the text, which is what the speaker wants to see.
-fn tail(s: &str) -> String {
-    let s = s.trim();
-    let n = s.chars().count();
-    if n <= 62 {
-        return s.to_string();
-    }
-    format!("…{}", s.chars().skip(n - 62).collect::<String>())
-}
-
-unsafe fn paint(hwnd: HWND, s: &Status) {
-    unsafe {
-        let mut ps: PAINTSTRUCT = std::mem::zeroed();
-        let screen = BeginPaint(hwnd, &mut ps);
-        let k = scale(hwnd);
-        let px = |v: i32| (v as f32 * k) as i32;
-        let rect = |l: i32, t: i32, r: i32, b: i32| RECT {
-            left: px(l),
-            top: px(t),
-            right: px(r),
-            bottom: px(b),
-        };
-        // draw off screen, then copy: no flicker
-        let dc = CreateCompatibleDC(screen);
-        let bmp = CreateCompatibleBitmap(screen, px(W), px(H));
-        let old = SelectObject(dc, bmp);
-        fill(dc, rect(0, 0, W, H), rgb(24, 24, 32));
-        if s.recording {
-            fill(dc, rect(18, 18, 30, 30), rgb(255, 82, 99));
-            let lang = if s.lang.is_empty() {
-                "…".to_string()
-            } else {
-                s.lang.to_uppercase()
-            };
-            fill(dc, rect(42, 13, 112, 36), rgb(62, 58, 140));
-            text(dc, &lang, rect(42, 13, 112, 36), px(14), rgb(255, 255, 255), DT_CENTER | DT_VCENTER);
-            let level = ((s.level * 14.0).sqrt().min(1.0) * 300.0) as i32;
-            fill(dc, rect(128, 22, 428, 26), rgb(48, 48, 62));
-            fill(dc, rect(128, 22, 128 + level, 26), rgb(112, 255, 214));
-            let time = format!("{}:{:02}", s.seconds / 60, s.seconds % 60);
-            text(dc, &time, rect(440, 13, W - 18, 36), px(15), rgb(150, 150, 170), DT_RIGHT | DT_VCENTER);
-            let words = tail(&s.preview);
-            let (line, color) = if words.is_empty() {
-                ("Говорите… Esc — отмена".to_string(), rgb(120, 120, 140))
-            } else {
-                (words, rgb(235, 235, 245))
-            };
-            text(dc, &line, rect(18, 46, W - 18, 74), px(17), color, DT_RIGHT | DT_VCENTER);
-        } else {
-            text(dc, &s.note, rect(18, 0, W - 18, H), px(17), rgb(235, 235, 245), DT_CENTER | DT_VCENTER);
+impl Canvas<'_> {
+    fn shape(&mut self, area: [f32; 4], radius: f32, color: u32) {
+        let area = area.map(|v| v * self.k);
+        let [l, t, r, b] = area;
+        for y in t.max(0.0) as usize..(b.ceil() as usize).min(self.pixels.len() / self.width) {
+            for x in l.max(0.0) as usize..(r.ceil() as usize).min(self.width) {
+                let p = &mut self.pixels[y * self.width + x];
+                *p = mix(*p, color, cover(x, y, area, radius * self.k));
+            }
         }
-        BitBlt(screen, 0, 0, px(W), px(H), dc, 0, 0, SRCCOPY);
-        SelectObject(dc, old);
-        DeleteObject(bmp);
-        DeleteDC(dc);
-        EndPaint(hwnd, &ps);
+    }
+
+    /// Text that does not fit loses its beginning: the speaker wants to see the end.
+    fn text(&mut self, s: &str, [l, t, r, b]: [i32; 4], size: i32, color: u32, align: u32) {
+        let px = |v: i32| (v as f32 * self.k) as i32;
+        let mut area = RECT { left: px(l), top: px(t), right: px(r), bottom: px(b) };
+        let s = wide(s);
+        unsafe {
+            let face = wide("Segoe UI");
+            let quality = CLEARTYPE_QUALITY as u32;
+            let font = CreateFontW(-px(size), 0, 0, 0, 500, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, quality, 0, face.as_ptr());
+            let old = SelectObject(self.dc, font);
+            SetTextColor(self.dc, color >> 16 & 0xFF | color & 0xFF00 | (color & 0xFF) << 16);
+            SetBkMode(self.dc, TRANSPARENT as i32);
+            let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER;
+            let mut size = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            DrawTextW(self.dc, s.as_ptr(), -1, &mut size, flags | DT_CALCRECT);
+            let align = if size.right > area.right - area.left { DT_RIGHT } else { align };
+            DrawTextW(self.dc, s.as_ptr(), -1, &mut area, flags | align);
+            SelectObject(self.dc, old);
+            DeleteObject(font);
+            GdiFlush();
+        }
     }
 }
 
-unsafe fn tray(hwnd: HWND, action: NOTIFY_ICON_MESSAGE) {
+/// The end of the text, a little more than fits.
+fn tail(s: &str) -> &str {
+    let s = s.trim();
+    s.char_indices().rev().nth(80).map_or(s, |(i, _)| &s[i..])
+}
+
+fn picture(c: &mut Canvas, s: &Status, levels: &VecDeque<f32>) {
+    let (w, h) = (W as f32, H as f32);
+    c.shape([0.0, 0.0, w, h], 0.0, EDGE);
+    c.shape([1.0, 1.0, w - 1.0, h - 1.0], 19.0, BACK);
+    let dot = |c: &mut Canvas, y: f32, color| c.shape([20.0, y - 5.0, 30.0, y + 5.0], 5.0, color);
+    if s.stage != Stage::Recording {
+        let (color, line) = match s.stage {
+            Stage::Starting => (AMBER, "Готовлюсь слушать…"),
+            Stage::Finishing => (ACCENT, "Дописываю последние слова…"),
+            _ => (if s.problem { RED } else { MINT }, s.note.as_str()),
+        };
+        dot(c, h / 2.0, color);
+        c.text(line, [42, 0, W - 20, H], 16, TEXT, DT_LEFT);
+        return;
+    }
+    dot(c, 27.0, RED);
+    c.shape([42.0, 16.0, 92.0, 38.0], 11.0, ACCENT);
+    let lang = if s.lang.is_empty() { "…".into() } else { s.lang[..s.lang.find(['-', '_']).unwrap_or(s.lang.len())].to_uppercase() };
+    c.text(&lang, [42, 16, 92, 38], 13, 0xFFFFFF, DT_CENTER);
+    for (i, level) in levels.iter().enumerate() {
+        let (x, tall) = (108.0 + i as f32 * 6.0, 1.5 + (level * 14.0).sqrt().min(1.0) * 10.5);
+        let fresh = i as f32 / BARS as f32;
+        c.shape([x, 27.0 - tall, x + 3.0, 27.0 + tall], 1.5, mix(EDGE, MINT, 0.25 + 0.75 * fresh));
+    }
+    let time = format!("{}:{:02}", s.seconds / 60, s.seconds % 60);
+    c.text(&time, [440, 16, W - 20, 38], 14, DIM, DT_RIGHT);
+    match tail(&s.preview) {
+        "" => c.text("Говорите. Esc — отменить", [20, 46, W - 20, 74], 16, DIM, DT_LEFT),
+        words => c.text(words, [20, 46, W - 20, 74], 16, TEXT, DT_LEFT),
+    }
+}
+
+unsafe fn draw(hwnd: HWND, s: &Status, levels: &VecDeque<f32>) {
+    unsafe {
+        let k = scale(hwnd);
+        let (w, h) = ((W as f32 * k) as i32, (H as f32 * k) as i32);
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h; // top row first
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if !bmp.is_null() {
+            let old = SelectObject(dc, bmp);
+            let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+            picture(&mut Canvas { dc, pixels: &mut *pixels, width: w as usize, k }, s, levels);
+            // GDI knows no transparency, so the round corners are cut out last
+            let area = [0.0, 0.0, w as f32, h as f32];
+            for (i, p) in pixels.iter_mut().enumerate() {
+                let a = cover(i % w as usize, i / w as usize, area, 20.0 * k);
+                *p = mix(0, *p, a) | ((a * 255.0) as u32) << 24;
+            }
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 245,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let (size, from) = (SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
+            UpdateLayeredWindow(hwnd, std::ptr::null_mut(), std::ptr::null(), &size, dc, &from, 0, &blend, ULW_ALPHA);
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+        }
+        DeleteDC(dc);
+    }
+}
+
+unsafe fn tray(hwnd: HWND, action: NOTIFY_ICON_MESSAGE, hotkey: usize) {
     unsafe {
         let mut data: NOTIFYICONDATAW = std::mem::zeroed();
         data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -231,18 +345,20 @@ unsafe fn tray(hwnd: HWND, action: NOTIFY_ICON_MESSAGE) {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as *const u16);
-        for (d, s) in data.szTip.iter_mut().zip(wide("Voice Auto")) {
+        for (d, s) in data.szTip.iter_mut().zip(wide(&format!("Voice Auto: {}", store::HOTKEYS[hotkey]))) {
             *d = s;
         }
         Shell_NotifyIconW(action, &data);
     }
 }
 
-unsafe fn menu(hwnd: HWND) {
+unsafe fn menu(hwnd: HWND, stage: Stage, hotkey: usize) {
     unsafe {
+        let start = if stage == Stage::Idle { "Начать диктовку" } else { "Закончить диктовку" };
         let menu = CreatePopupMenu();
         for (id, label) in [
-            (1, "Начать / остановить диктовку"),
+            // after the tab: the key, at the right edge
+            (1, format!("{start}\t{}", store::HOTKEYS[hotkey]).as_str()),
             (2, "Скопировать последний текст"),
             (3, "Настройки…"),
             (4, "Выход"),
@@ -271,40 +387,35 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     };
     unsafe {
         match msg {
+            WM_HOTKEY if wp as i32 == ESCAPE => with(&mut |a| a.shared.lock().unwrap().cancel = true),
             WM_HOTKEY => with(&mut |a| {
-                let recording = a.shared.lock().unwrap().recording;
-                let msg = if a.settings.hold && !recording {
-                    Msg::Hold(hotkey(a.settings.hotkey).1)
-                } else {
-                    Msg::Toggle
-                };
-                let _ = a.tx.send(msg);
+                let held = a.settings.hold.then(|| hotkey(a.settings.hotkey).1);
+                a.toggle(hwnd, held);
             }),
             WM_TIMER => with(&mut |a| a.tick(hwnd)),
-            WM_PAINT => {
-                let status = AGENT.with(|a| {
-                    a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| a.shown.clone()))
-                });
-                paint(hwnd, &status.unwrap_or_default());
-            }
             WM_TRAY if lp as u32 == WM_LBUTTONUP => open_settings(),
-            WM_TRAY if lp as u32 == WM_RBUTTONUP => menu(hwnd),
+            WM_TRAY if lp as u32 == WM_RBUTTONUP => {
+                let mut state = (Stage::Idle, 0);
+                with(&mut |a| state = (a.shared.lock().unwrap().stage, a.settings.hotkey));
+                menu(hwnd, state.0, state.1);
+            }
             WM_COMMAND => match wp & 0xffff {
                 // from the menu the focus is on us, so give it back before typing
                 1 => with(&mut |a| {
-                    ShowWindow(hwnd, SW_HIDE);
-                    let _ = a.tx.send(Msg::Toggle);
+                    SetForegroundWindow(a.window);
+                    a.toggle(hwnd, None);
                 }),
                 2 => with(&mut |a| {
                     let _ = a.tx.send(Msg::CopyLast);
                 }),
                 3 => open_settings(),
                 4 => {
-                    tray(hwnd, NIM_DELETE);
+                    tray(hwnd, NIM_DELETE, 0);
                     PostQuitMessage(0);
                 }
                 _ => {}
             },
+            _ if msg == TASKBAR.get() => with(&mut |a| tray(hwnd, NIM_ADD, a.settings.hotkey)),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
         0
@@ -343,18 +454,21 @@ pub fn run() {
             instance,
             std::ptr::null(),
         );
-        SetLayeredWindowAttributes(hwnd, 0, 240, LWA_ALPHA);
+        TASKBAR.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
 
         let (tx, rx) = mpsc::channel();
         let shared = Shared::default();
-        let first = !store::dir().join("settings.txt").exists();
+        let first = !store::dir().join(store::SETTINGS).exists();
         let mut agent = Agent {
             tx: tx.clone(),
             shared: shared.clone(),
             shown: Status::default(),
             settings: Default::default(),
             stamp: None,
-            ticks: 0,
+            checked: Instant::now(),
+            levels: VecDeque::new(),
+            escape: false,
+            window: foreground(),
         };
         std::thread::Builder::new()
             .name("recognition".into())
@@ -362,9 +476,9 @@ pub fn run() {
             .spawn(move || worker::run(rx, tx, shared))
             .expect("thread");
         agent.read_settings(hwnd);
+        tray(hwnd, NIM_ADD, agent.settings.hotkey);
         AGENT.with(|a| *a.borrow_mut() = Some(agent));
-        tray(hwnd, NIM_ADD);
-        SetTimer(hwnd, 1, 50, None);
+        SetTimer(hwnd, 1, 200, None);
         if first {
             open_settings();
         }

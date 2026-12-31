@@ -1,4 +1,4 @@
-//! cargo run --release --example wav -- MODEL_DIR ru,en,de file.wav [fast]
+//! cargo run --release --example wav -- MODEL_DIR ru,en,de file.wav
 use voice_auto::{audio::Resampler, engine::Engine};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().collect();
@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine.load(a[1].as_ref(), &langs)?;
     eprintln!("load {:?}", t.elapsed());
     let t = std::time::Instant::now();
-    let mut tr = engine.start(&langs, a.len() > 4, Default::default());
+    let mut tr = engine.start(&langs, Default::default());
     let mut resampler = Resampler::new(rate);
     let (mut fed, mut first) = (0.0, None);
     let ms: usize = std::env::var("MS").map_or(50, |v| v.parse().unwrap());

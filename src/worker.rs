@@ -19,15 +19,30 @@ pub enum Msg {
     AudioLost,
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+pub enum Stage {
+    #[default]
+    Idle,
+    /// The hotkey was heard, but the microphone is not open yet.
+    Starting,
+    Recording,
+    /// The last words are being recognized.
+    Finishing,
+}
+
 #[derive(Default, Clone, PartialEq)]
 pub struct Status {
-    pub recording: bool,
+    pub stage: Stage,
+    /// Set by the agent: drop the current recording.
+    pub cancel: bool,
     pub lang: String,
     pub preview: String,
     pub seconds: u64,
     pub level: f32,
     /// A note shown after or instead of a recording.
     pub note: String,
+    /// The note tells of a problem.
+    pub problem: bool,
     pub note_until: Option<Instant>,
 }
 
@@ -36,17 +51,20 @@ pub type Shared = Arc<Mutex<Status>>;
 /// A recording ends by itself after this long, in case it was forgotten.
 const LIMIT: u64 = 30 * 60;
 
-fn note(shared: &Shared, text: impl Into<String>) {
-    let mut s = shared.lock().unwrap();
-    s.recording = false;
-    s.note = text.into();
-    s.note_until = Some(Instant::now() + Duration::from_secs(5));
+impl Status {
+    /// Shows a message for a moment; `Err` is a problem and stays longer.
+    pub fn say(&mut self, text: Result<&str, &str>) {
+        self.problem = text.is_err();
+        self.note = text.unwrap_or_else(|e| e).into();
+        self.note_until = Some(Instant::now() + Duration::from_millis(if self.problem { 6000 } else { 1500 }));
+    }
 }
 
-fn settings() -> store::Settings {
-    store::Settings::parse(
-        &std::fs::read_to_string(store::dir().join("settings.txt")).unwrap_or_default(),
-    )
+/// Ends the recording, if any, and tells how it went.
+fn note(shared: &Shared, text: Result<&str, &str>) {
+    let mut s = shared.lock().unwrap();
+    s.stage = Stage::Idle;
+    s.say(text);
 }
 
 fn load(engine: &mut Engine, s: &store::Settings) -> Result<(), String> {
@@ -63,37 +81,31 @@ fn load(engine: &mut Engine, s: &store::Settings) -> Result<(), String> {
 pub fn run(rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>, shared: Shared) {
     let mut engine = Engine::default();
     let mut last = String::new();
-    let _ = load(&mut engine, &settings());
+    let _ = load(&mut engine, &store::Settings::load());
     while let Ok(msg) = rx.recv() {
         let held = match msg {
             Msg::Toggle => None,
             Msg::Hold(key) => Some(key),
             Msg::Reload => {
-                let _ = load(&mut engine, &settings());
+                let _ = load(&mut engine, &store::Settings::load());
                 continue;
             }
             Msg::CopyLast => {
                 if !last.is_empty() && win::copy(&last) {
-                    note(&shared, "Скопировано");
+                    note(&shared, Ok("Скопировано"));
                 }
                 continue;
             }
             Msg::Audio(_) | Msg::AudioLost => continue,
         };
-        let s = settings();
-        if let Err(e) = load(&mut engine, &s) {
-            note(&shared, e);
-            continue;
-        }
-        match record(&engine, &s, held, &rx, &tx, &shared) {
-            Ok((text, message)) => {
-                if !text.is_empty() {
-                    last = text;
-                }
-                note(&shared, message);
-            }
-            Err(e) => note(&shared, e),
-        }
+        // taken now: the user may switch windows while the models load
+        let target = win::foreground();
+        // answer the key at once; the models and the microphone take a moment
+        *shared.lock().unwrap() = Status { stage: Stage::Starting, ..Default::default() };
+        let s = store::Settings::load();
+        let result = load(&mut engine, &s)
+            .and_then(|_| record(&engine, &s, target, held, &rx, &tx, &shared, &mut last));
+        note(&shared, result.as_deref().map_err(String::as_str));
     }
 }
 
@@ -147,55 +159,60 @@ fn microphone(name: &str, tx: mpsc::Sender<Msg>) -> Result<(cpal::Stream, u32), 
     Ok((stream, rate))
 }
 
-/// Where the words go. Typing stops for good once the user moves to another window.
+/// Where the words go. Typing stops for good once it is impossible: `lost` says why.
 struct Output {
     target: HWND,
     typed: usize,
-    lost: bool,
+    lost: Option<&'static str>,
 }
 
 impl Output {
     fn send(&mut self, text: &str) {
         // Held Ctrl/Alt would turn typed letters into shortcuts.
-        if self.lost || text.len() == self.typed || win::modifiers_down() {
+        if self.lost.is_some() || text.len() == self.typed || win::modifiers_down() {
             return;
         }
-        if win::foreground() != self.target || !win::type_text(&text[self.typed..]) {
-            self.lost = true;
-            return;
+        if win::foreground() != self.target {
+            self.lost = Some("Окно сменилось");
+        } else if win::refuses_input(self.target) || !win::type_text(&text[self.typed..]) {
+            self.lost = Some("Окно не принимает ввод");
+        } else {
+            self.typed = text.len();
         }
-        self.typed = text.len();
     }
 }
 
+/// `last` gets everything recognized, also when the recording is cancelled or fails.
+#[allow(clippy::too_many_arguments)]
 fn record(
     engine: &Engine,
     s: &store::Settings,
+    target: HWND,
     held: Option<u16>,
     rx: &mpsc::Receiver<Msg>,
     tx: &mpsc::Sender<Msg>,
     shared: &Shared,
-) -> Result<(String, String), String> {
-    let mut out = Output {
-        target: win::foreground(),
-        typed: 0,
-        lost: false,
-    };
+    last: &mut String,
+) -> Result<&'static str, String> {
+    let mut out = Output { target, typed: 0, lost: None };
     let dictionary = Dictionary::parse(
-        &std::fs::read_to_string(store::dir().join("dictionary.txt")).unwrap_or_default(),
+        &std::fs::read_to_string(store::dir().join(store::DICTIONARY)).unwrap_or_default(),
     );
     let (stream, rate) = microphone(&s.microphone, tx.clone())?;
     let mut resampler = Resampler::new(rate);
-    let mut tr = engine.start(&s.langs, s.fast, dictionary);
+    let mut tr = engine.start(&s.langs, dictionary);
     let start = Instant::now();
     let mut reload = false;
-    *shared.lock().unwrap() = Status {
-        recording: true,
-        ..Default::default()
-    };
+    let mut unplugged = false;
+    shared.lock().unwrap().stage = Stage::Recording;
     loop {
-        if win::down(VK_ESCAPE) {
-            return Ok((String::new(), "Отменено".into()));
+        // The agent hears Esc as a hotkey, but not while the keys of "hold to talk" are down.
+        if shared.lock().unwrap().cancel || win::down(VK_ESCAPE) {
+            let text = format!("{} {}", tr.text(), tr.preview()).trim().to_string();
+            if !text.is_empty() {
+                *last = text;
+            }
+            return Ok("Отменено");
         }
         if held.is_some_and(|key| !win::down(key)) || start.elapsed().as_secs() >= LIMIT {
             break;
@@ -208,11 +225,17 @@ fn record(
             }
             Ok(Msg::Toggle) => break,
             Ok(Msg::Reload) => reload = true,
-            Ok(Msg::AudioLost) => break,
+            Ok(Msg::AudioLost) => {
+                unplugged = true;
+                break;
+            }
             Ok(Msg::Hold(_) | Msg::CopyLast) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         if let Some(e) = tr.error() {
+            if !tr.text().is_empty() {
+                *last = tr.text().to_string();
+            }
             return Err(e.to_string());
         }
         if held.is_none() {
@@ -224,6 +247,7 @@ fn record(
         st.seconds = start.elapsed().as_secs();
     }
     drop(stream);
+    shared.lock().unwrap().stage = Stage::Finishing;
     // audio captured before the stop is still in the queue
     while let Ok(msg) = rx.try_recv() {
         match msg {
@@ -241,16 +265,24 @@ fn record(
     if reload {
         let _ = tx.send(Msg::Reload);
     }
-    let message = if text.len() > out.typed {
-        if win::copy(&text[out.typed..]) {
-            "Окно сменилось — остаток в буфере обмена (Ctrl+V)"
+    let rest = text[out.typed..].to_string();
+    let silent = text.is_empty();
+    if !silent {
+        *last = text;
+    }
+    if !rest.is_empty() {
+        let why = out.lost.unwrap_or("Клавиши Ctrl, Alt или Shift были зажаты");
+        return Err(if win::copy(&rest) {
+            format!("{why}. Текст в буфере обмена: Ctrl+V")
         } else {
-            "Не удалось вставить текст — возьмите его из меню в трее"
-        }
-    } else if text.is_empty() {
-        "Речь не распознана"
-    } else {
-        "Готово"
-    };
-    Ok((text, message.into()))
+            format!("{why}. Текст можно скопировать из меню в трее")
+        });
+    }
+    if unplugged {
+        return Err("Микрофон отключился, запись остановлена".into());
+    }
+    if silent {
+        return Err("Речь не распознана".into());
+    }
+    Ok("Готово")
 }
