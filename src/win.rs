@@ -1,9 +1,131 @@
-//! Small helpers over WinAPI.
-use windows_sys::Win32::{
-    Foundation::{GlobalFree, HWND},
-    System::{DataExchange::*, Memory::*, Registry::*},
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::GetForegroundWindow},
+//! Small helpers over WinAPI. `unix.rs` has the same functions for the other systems.
+use eframe::egui;
+use voice_auto::{
+    store::{Hotkey, Settings},
+    text,
 };
+use windows_sys::Win32::{
+    Globalization::GetUserDefaultUILanguage,
+    Foundation::{CloseHandle, GlobalFree, HANDLE, HWND},
+    Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+    System::{DataExchange::*, Memory::*, Registry::*, Threading::*},
+    UI::{
+        Input::KeyboardAndMouse::*,
+        WindowsAndMessaging::*,
+    },
+};
+
+pub type Window = HWND;
+
+pub const PASTE: [&str; 3] = ["Paste the text with Ctrl+V", "Text mit Strg+V einfügen", "Вставьте текст: Ctrl+V"];
+/// Segoe UI, as the rest of Windows: regular and bold.
+pub const FONTS: [&str; 2] = ["segoeui.ttf", "seguisb.ttf"];
+
+/// From the settings window: 1 while the user chooses a hotkey, which must not start a recording; then 0.
+pub const WM_CHOOSING: u32 = WM_APP + 2;
+pub const CLASS: &str = "VoiceAutoAgent";
+
+pub fn font_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default()).join("Fonts")
+}
+
+/// The East Asian fonts.
+pub fn extra_fonts(langs: &[String]) -> &'static [&'static str] {
+    let asian = langs.iter().any(|l| l.starts_with("zh") || matches!(l.as_str(), "yue" | "ja" | "ko"));
+    if asian { &["msyh.ttc", "malgun.ttf"] } else { &[] }
+}
+
+/// While the user chooses a hotkey the agent must not act on the old one.
+pub fn tell_agent(choosing: bool) {
+    unsafe {
+        let agent = FindWindowW(wide(CLASS).as_ptr(), std::ptr::null());
+        if !agent.is_null() {
+            PostMessageW(agent, WM_CHOOSING, choosing as usize, 0);
+        }
+    }
+}
+
+/// Brings the window with one of these titles to the front, if it is open.
+pub fn raise(titles: &[&str]) -> bool {
+    titles.iter().any(|title| unsafe {
+        let open = FindWindowW(std::ptr::null(), wide(title).as_ptr());
+        if !open.is_null() {
+            ShowWindow(open, SW_RESTORE);
+            SetForegroundWindow(open);
+        }
+        !open.is_null()
+    })
+}
+
+/// Windows finds the window by itself.
+pub fn listen_raise(_: &[&str], _: &egui::Context) {}
+
+/// What the user must know or do on this system.
+pub fn system_note() -> Option<String> {
+    None
+}
+
+pub fn refusal() -> &'static str {
+    text::t(["The window refuses input", "Das Fenster nimmt keine Eingaben an", "Окно не принимает ввод"])
+}
+
+/// The interface language: as chosen, else as in Windows.
+pub fn apply_language(s: &Settings) {
+    text::set(s.interface.unwrap_or_else(|| match unsafe { GetUserDefaultUILanguage() } & 0x3FF {
+        0x07 => 1, // German
+        0x19 => 2, // Russian
+        _ => 0,
+    }));
+}
+
+/// The key that is down, modifiers and mouse buttons aside.
+pub fn pressed_key(_: &egui::Context) -> Option<u16> {
+    let modifier = |key: &u16| matches!(key, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
+    (0x08..=0xFE).filter(|key| !modifier(key)).find(|&key| down(key))
+}
+
+/// The modifiers that are down, as in `Hotkey`.
+pub fn modifiers(_: &egui::Context) -> u32 {
+    [(VK_MENU, 1), (VK_CONTROL, 2), (VK_SHIFT, 4), (VK_LWIN, 8), (VK_RWIN, 8)]
+        .into_iter()
+        .filter(|(key, _)| down(*key))
+        .fold(0, |sum, (_, bit)| sum | bit)
+}
+
+pub fn hotkey_name(h: Hotkey) -> String {
+    let mods = [(2, "Ctrl + "), (1, "Alt + "), (4, "Shift + "), (8, "Win + ")];
+    let mut name: String = mods.iter().filter(|m| h.mods & m.0 != 0).map(|m| m.1).collect();
+    match h.key {
+        VK_SPACE => name.push_str("Space"),
+        VK_F1..=VK_F24 => name.push_str(&format!("F{}", h.key - VK_F1 + 1)),
+        VK_0..=VK_9 | VK_A..=VK_Z => name.push(h.key as u8 as char),
+        VK_PAUSE => name.push_str("Pause"),
+        _ => {
+            let mut buf = [0u16; 32];
+            let n = unsafe {
+                let scan = MapVirtualKeyW(h.key as u32, MAPVK_VK_TO_VSC_EX);
+                let extended = (scan >> 8 != 0) as u32;
+                GetKeyNameTextW(((scan & 0xFF) << 16 | extended << 24) as i32, buf.as_mut_ptr(), buf.len() as i32)
+            };
+            match n {
+                1.. => name.push_str(&String::from_utf16_lossy(&buf[..n as usize])),
+                _ => name.push_str(&format!("#{}", h.key)),
+            }
+        }
+    }
+    name
+}
+
+/// Whether no other program has taken the hotkey.
+pub fn hotkey_free(h: Hotkey) -> bool {
+    unsafe {
+        let free = RegisterHotKey(std::ptr::null_mut(), 1, h.mods, h.key as u32) != 0;
+        if free {
+            UnregisterHotKey(std::ptr::null_mut(), 1);
+        }
+        free
+    }
+}
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -23,7 +145,40 @@ pub fn modifiers_down() -> bool {
         .any(down)
 }
 
-/// Types `text` into the focused window. False if Windows refused (e.g. an elevated window).
+/// Whether a process runs as administrator; None if we may not even ask.
+fn elevated(process: HANDLE) -> Option<bool> {
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut info = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let size = size_of::<TOKEN_ELEVATION>() as u32;
+        let ok = GetTokenInformation(token, TokenElevation, (&raw mut info).cast(), size, &mut 0);
+        CloseHandle(token);
+        (ok != 0).then_some(info.TokenIsElevated != 0)
+    }
+}
+
+/// Windows drops input sent to an administrator's window, and SendInput does not report it.
+pub fn refuses_input(window: HWND) -> bool {
+    unsafe {
+        if elevated(GetCurrentProcess()) == Some(true) {
+            return false;
+        }
+        let mut id = 0;
+        GetWindowThreadProcessId(window, &mut id);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        if process.is_null() {
+            return true;
+        }
+        let refuses = elevated(process) != Some(false);
+        CloseHandle(process);
+        refuses
+    }
+}
+
+/// Types `text` into the focused window.
 pub fn type_text(text: &str) -> bool {
     let inputs: Vec<INPUT> = text
         .encode_utf16()

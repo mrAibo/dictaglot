@@ -1,52 +1,59 @@
 //! Streaming conversion of microphone audio to 16 kHz mono.
 use std::f64::consts::PI;
 
-const TAPS: usize = 48;
-
 pub struct Resampler {
-    step: f64,
-    pos: f64,
-    cutoff: f64,
+    /// Output sample n lies at n * down / up input samples.
+    up: usize,
+    down: usize,
+    taps: usize,
+    /// One normalized filter per phase (the fraction of an input sample, in 1/up), made once.
+    kernels: Vec<f32>,
+    phase: usize,
     buf: Vec<f32>,
 }
 
 impl Resampler {
     pub fn new(rate: u32) -> Self {
-        Self {
-            step: rate as f64 / 16000.0,
-            pos: 0.0,
-            cutoff: (16000.0 / rate as f64).min(1.0) * 0.92,
-            buf: vec![0.0; TAPS / 2],
+        let (mut g, mut r) = (rate as usize, 16000);
+        while r > 0 {
+            (g, r) = (r, g % r);
         }
+        let (up, down) = (16000 / g, rate as usize / g);
+        let step = down as f64 / up as f64;
+        let cutoff = (1.0 / step).min(1.0) * 0.92;
+        // the faster the microphone, the longer the filter: 96 and 192 kHz would alias otherwise
+        let taps = ((16.0 * step).ceil() as usize).next_multiple_of(2).max(48);
+        let half = (taps / 2) as f64;
+        let mut kernels = Vec::with_capacity(if up == down { 0 } else { up * taps });
+        for phase in 0..if up == down { 0 } else { up } {
+            let kernel: Vec<f64> = (0..taps)
+                .map(|i| {
+                    let t = i as f64 - half - phase as f64 / up as f64;
+                    let sinc = if t.abs() < 1e-9 { cutoff } else { (PI * t * cutoff).sin() / (PI * t) };
+                    sinc * (0.5 + 0.5 * (PI * t / (half + 1.0)).cos())
+                })
+                .collect();
+            let norm: f64 = kernel.iter().sum();
+            kernels.extend(kernel.iter().map(|w| (w / norm) as f32));
+        }
+        Self { up, down, taps, kernels, phase: 0, buf: vec![0.0; taps / 2] }
     }
 
     pub fn push(&mut self, x: &[f32]) -> Vec<f32> {
-        if self.step == 1.0 {
+        if self.up == self.down {
             return x.to_vec();
         }
         self.buf.extend_from_slice(x);
-        let mut out = Vec::with_capacity((x.len() as f64 / self.step) as usize + 1);
-        while self.pos as usize + TAPS <= self.buf.len() {
-            let start = self.pos as usize;
-            let frac = self.pos - start as f64;
-            let (mut sum, mut norm) = (0.0f64, 0.0f64);
-            for (i, &v) in self.buf[start..start + TAPS].iter().enumerate() {
-                let t = i as f64 - (TAPS / 2) as f64 - frac;
-                let sinc = if t.abs() < 1e-9 {
-                    self.cutoff
-                } else {
-                    (PI * t * self.cutoff).sin() / (PI * t)
-                };
-                let w = sinc * (0.5 + 0.5 * (PI * t / (TAPS / 2 + 1) as f64).cos());
-                sum += w * v as f64;
-                norm += w;
-            }
-            out.push((sum / norm) as f32);
-            self.pos += self.step;
+        let mut out = Vec::with_capacity(x.len() * self.up / self.down + 1);
+        let mut start = 0;
+        while start + self.taps <= self.buf.len() {
+            let kernel = &self.kernels[self.phase * self.taps..][..self.taps];
+            out.push(self.buf[start..].iter().zip(kernel).map(|(v, w)| v * w).sum());
+            self.phase += self.down;
+            start += self.phase / self.up;
+            self.phase %= self.up;
         }
-        let used = (self.pos as usize).min(self.buf.len());
-        self.buf.drain(..used);
-        self.pos -= used as f64;
+        self.buf.drain(..start);
         out
     }
 }
@@ -65,6 +72,19 @@ mod tests {
             assert_eq!(whole.len(), parts.len());
             assert!(whole.iter().zip(&parts).all(|(a, b)| (a - b).abs() < 1e-4));
             assert!((whole.len() as i64 - 16000).abs() < 60, "{}", whole.len());
+        }
+    }
+
+    #[test]
+    fn keeps_speech_and_removes_what_16_khz_cannot_hold() {
+        for rate in [44100, 48000, 96000, 192000] {
+            let loudness = |hz: f64| {
+                let x: Vec<f32> = (0..rate).map(|n| (2.0 * PI * hz * n as f64 / rate as f64).sin() as f32).collect();
+                let y = Resampler::new(rate).push(&x);
+                (y[100..].iter().map(|v| v * v).sum::<f32>() / (y.len() - 100) as f32).sqrt()
+            };
+            assert!((loudness(1000.0) - 0.707).abs() < 0.01, "{rate}: {}", loudness(1000.0));
+            assert!(loudness(11000.0) < 0.02, "{rate}: {}", loudness(11000.0));
         }
     }
 }

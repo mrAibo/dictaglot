@@ -1,6 +1,12 @@
 //! Audio in, text out: chooses the language of each phrase and runs the recognizer that has it.
-use crate::{catalog, words::Dictionary};
-use std::{collections::HashMap, io::Read, path::Path, time::Instant};
+use crate::{catalog, text::t, words::Dictionary};
+use std::{
+    collections::{BTreeSet, HashMap},
+    io::Read,
+    path::Path,
+    thread,
+    time::Instant,
+};
 use tinyasr::{Event, Files, Models, Options, Session, Word, lid};
 
 const RATE: usize = 16000;
@@ -64,40 +70,61 @@ pub struct Engine {
 impl Engine {
     /// Loads what `langs` need and drops what they don't.
     pub fn load(&mut self, dir: &Path, langs: &[String]) -> Result<(), String> {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-        let plan = plan(langs);
-        if plan.is_empty() {
-            return Err("Не выбран ни один язык".into());
+        let threads = thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let needed: BTreeSet<usize> = plan(langs).into_iter().map(|(_, i)| i).collect();
+        if needed.is_empty() {
+            return Err(t(["No language is chosen", "Keine Sprache gewählt", "Не выбран ни один язык"]).into());
         }
-        self.models.retain(|i, _| plan.iter().any(|(_, j)| i == j));
-        for &(_, i) in &plan {
-            if self.models.contains_key(&i) {
-                continue;
-            }
-            let mut m = Models::load(Files {
-                asr: &read(dir, catalog::MODELS[i].0.name)?,
-                vad: &read(dir, catalog::VAD.name)?,
-            })?;
-            m.set_threads(threads);
-            self.models.insert(i, m);
-        }
+        self.models.retain(|i, _| needed.contains(i));
         if langs.len() < 2 {
             self.lid = None;
-        } else if self.lid.is_none() {
-            let mut m = lid::Model::from_bytes(&read(dir, catalog::LID.name)?)?;
-            m.set_vad(&read(dir, catalog::VAD.name)?)?;
-            m.set_threads(threads);
-            self.lid = Some(m);
         }
-        Ok(())
+        let missing: Vec<usize> = needed.into_iter().filter(|i| !self.models.contains_key(i)).collect();
+        let need_lid = langs.len() > 1 && self.lid.is_none();
+        if missing.is_empty() && !need_lid {
+            return Ok(());
+        }
+        let vad = &read(dir, catalog::VAD.name)?;
+        // most of the time goes to unpacking, one thread per file
+        thread::scope(|scope| {
+            let lid = need_lid.then(|| {
+                scope.spawn(move || -> Result<lid::Model, String> {
+                    let mut m = lid::Model::from_bytes(&read(dir, catalog::LID.name)?)?;
+                    m.set_vad(vad)?;
+                    m.set_threads(threads);
+                    Ok(m)
+                })
+            });
+            let models: Vec<_> = missing
+                .into_iter()
+                .map(|i| {
+                    let job = scope.spawn(move || -> Result<Models, String> {
+                        let mut m = Models::load(Files {
+                            asr: &read(dir, catalog::MODELS[i].0.name)?,
+                            vad,
+                        })?;
+                        m.set_threads(threads);
+                        Ok(m)
+                    });
+                    (i, job)
+                })
+                .collect();
+            let broken = t(["A model file is damaged", "Eine Modelldatei ist beschädigt", "Файл модели повреждён"]);
+            for (i, job) in models {
+                self.models.insert(i, job.join().map_err(|_| broken)??);
+            }
+            if let Some(job) = lid {
+                self.lid = Some(job.join().map_err(|_| broken)??);
+            }
+            Ok(())
+        })
     }
 
     /// Starts a recording; call `load` with the same languages first.
-    pub fn start(&self, langs: &[String], fast: bool, dictionary: Dictionary) -> Transcriber<'_> {
+    pub fn start(&self, langs: &[String], dictionary: Dictionary) -> Transcriber<'_> {
         Transcriber {
             engine: self,
             plan: plan(langs),
-            fast,
             dictionary,
             session: None,
             lang: String::new(),
@@ -118,7 +145,6 @@ impl Engine {
 pub struct Transcriber<'e> {
     engine: &'e Engine,
     plan: Vec<(String, usize)>,
-    fast: bool,
     dictionary: Dictionary,
     session: Option<Session<'e>>,
     lang: String,
@@ -216,13 +242,14 @@ impl Transcriber<'_> {
             return;
         };
         let Some(models) = self.engine.models.get(&i) else {
-            self.error = Some(format!("Модель для «{lang}» не загружена"));
+            self.error = Some(format!("{}: {lang}", t(["The model is not loaded", "Das Modell ist nicht geladen", "Модель не загружена"])));
             return;
         };
         let start = Instant::now();
         let options = Options {
             clock: Some(Box::new(move || start.elapsed().as_secs_f64())),
-            beam: if self.fast { 1 } else { tinyasr::DEFAULT_BEAM },
+            // the wide search only where a sentence ends: less than half the CPU, the same final text
+            low_cpu: true,
             ..Default::default()
         };
         match Session::new(models, lang, options) {
@@ -382,7 +409,7 @@ mod tests {
 
     #[test]
     fn every_language_has_a_model() {
-        for (code, _) in catalog::LANGUAGES {
+        for (code, ..) in catalog::LANGUAGES {
             assert_eq!(plan(&langs(&[code])).len(), 1, "{code}");
         }
     }
