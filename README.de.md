@@ -4,6 +4,8 @@
 
 Diktieren in jedes Fenster unter Windows, Linux und macOS. Tastenkürzel drücken, sprechen, und der Text erscheint dort, wo der Cursor steht.
 
+![Diktat auf Englisch, Russisch und Deutsch, ohne etwas umzuschalten](docs/demo.gif)
+
 - **Offline.** Die Sprache wird auf Ihrem Computer erkannt. Weder Ton noch Text verlassen ihn; das Internet wird nur einmal gebraucht, um die Modelle zu laden.
 - **Mehrere Sprachen zugleich.** Wählen Sie die Sprachen, die Sie sprechen; nach einer Pause erkennt das Programm, zu welcher Sie gewechselt haben.
 - **Über 70 Sprachen**, etwa 30–40 MB pro Modell. Manche Sprachen teilen sich ein Modell: Russisch, Englisch und Deutsch brauchen zusammen etwa 72 MB.
