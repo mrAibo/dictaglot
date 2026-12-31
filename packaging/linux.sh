@@ -30,7 +30,7 @@ Section: utils
 Priority: optional
 Depends: libc6, libasound2 | libasound2t64, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libgl1, libegl1
 Recommends: libasound2-plugins
-Homepage: https://github.com/mrAibo/voice-auto
+Homepage: https://github.com/mrAibo/dictaglot
 Description: Offline dictation into any window
  Recognizes speech on this computer and types it where the cursor is.
 END
