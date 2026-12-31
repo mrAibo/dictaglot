@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
-use voice_auto::{audio::Resampler, engine, engine::Engine, store, words::Dictionary};
+use voice_auto::{audio::Resampler, engine, engine::Engine, store, text::t, words::Dictionary};
 use windows_sys::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::VK_ESCAPE};
 
 pub enum Msg {
@@ -50,6 +50,8 @@ pub type Shared = Arc<Mutex<Status>>;
 
 /// A recording ends by itself after this long, in case it was forgotten.
 const LIMIT: u64 = 30 * 60;
+/// Unused for so long, the models leave the memory; loading them again takes well under a second.
+const IDLE: Duration = Duration::from_secs(10 * 60);
 
 impl Status {
     /// Shows a message for a moment; `Err` is a problem and stays longer.
@@ -69,11 +71,9 @@ fn note(shared: &Shared, text: Result<&str, &str>) {
 
 fn load(engine: &mut Engine, s: &store::Settings) -> Result<(), String> {
     let dir = store::dir().join("models");
-    if engine::files(&s.langs)
-        .iter()
-        .any(|f| !store::present(&dir, f))
-    {
-        return Err("Модели не скачаны — откройте настройки".into());
+    if engine::files(&s.langs).iter().any(|f| !store::present(&dir, f)) {
+        let text = ["Open Voice Auto and download the models", "Öffnen Sie Voice Auto und laden Sie die Modelle", "Откройте Voice Auto и скачайте модели"];
+        return Err(t(text).into());
     }
     engine.load(&dir, &s.langs)
 }
@@ -82,7 +82,15 @@ pub fn run(rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>, shared: Shared) {
     let mut engine = Engine::default();
     let mut last = String::new();
     let _ = load(&mut engine, &store::Settings::load());
-    while let Ok(msg) = rx.recv() {
+    loop {
+        let msg = match rx.recv_timeout(IDLE) {
+            Ok(msg) => msg,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                engine = Engine::default();
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
         let held = match msg {
             Msg::Toggle => None,
             Msg::Hold(key) => Some(key),
@@ -92,34 +100,40 @@ pub fn run(rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>, shared: Shared) {
             }
             Msg::CopyLast => {
                 if !last.is_empty() && win::copy(&last) {
-                    note(&shared, Ok("Скопировано"));
+                    note(&shared, Ok(t(["Copied", "Kopiert", "Скопировано"])));
                 }
                 continue;
             }
             Msg::Audio(_) | Msg::AudioLost => continue,
         };
-        // taken now: the user may switch windows while the models load
+        // taken now: the user may switch windows while the microphone opens
         let target = win::foreground();
-        // answer the key at once; the models and the microphone take a moment
+        // answer the key at once; the microphone takes a moment
         *shared.lock().unwrap() = Status { stage: Stage::Starting, ..Default::default() };
         let s = store::Settings::load();
-        let result = load(&mut engine, &s)
-            .and_then(|_| record(&engine, &s, target, held, &rx, &tx, &shared, &mut last));
+        // the microphone first: what is said while the models load waits in the queue
+        let result = microphone(&s.microphone, tx.clone()).and_then(|mic| {
+            shared.lock().unwrap().stage = Stage::Recording;
+            load(&mut engine, &s)?;
+            record(&engine, &s, mic, target, held, &rx, &tx, &shared, &mut last)
+        });
         note(&shared, result.as_deref().map_err(String::as_str));
     }
 }
 
-fn microphone(name: &str, tx: mpsc::Sender<Msg>) -> Result<(cpal::Stream, u32), String> {
+/// Sends what the microphone hears as `Msg::Audio` while the stream lives.
+pub fn microphone(name: &str, tx: mpsc::Sender<Msg>) -> Result<(cpal::Stream, u32), String> {
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", t(["Microphone", "Mikrofon", "Микрофон"]));
     let host = cpal::default_host();
     let device = host
         .input_devices()
         .ok()
         .and_then(|mut d| d.find(|d| d.name().is_ok_and(|n| n == name)))
         .or_else(|| host.default_input_device())
-        .ok_or("Микрофон не найден")?;
+        .ok_or(t(["No microphone found", "Kein Mikrofon gefunden", "Микрофон не найден"]))?;
     let config = device
         .default_input_config()
-        .map_err(|e| format!("Микрофон: {e}"))?;
+        .map_err(|e| failed(&e))?;
     let channels = config.channels() as usize;
     let rate = config.sample_rate().0;
     let lost = tx.clone();
@@ -152,11 +166,17 @@ fn microphone(name: &str, tx: mpsc::Sender<Msg>) -> Result<(cpal::Stream, u32), 
         cpal::SampleFormat::I16 => stream!(i16),
         cpal::SampleFormat::I32 => stream!(i32),
         cpal::SampleFormat::U16 => stream!(u16),
-        f => return Err(format!("Формат микрофона не поддерживается: {f}")),
+        f => return Err(failed(&f)),
     }
-    .map_err(|e| format!("Микрофон: {e}"))?;
-    stream.play().map_err(|e| format!("Микрофон: {e}"))?;
+    .map_err(|e| failed(&e))?;
+    stream.play().map_err(|e| failed(&e))?;
     Ok((stream, rate))
+}
+
+/// 0..1, about as the ear hears it.
+pub fn loudness(x: &[f32]) -> f32 {
+    let mean = x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32;
+    (mean.sqrt() * 14.0).sqrt().min(1.0)
 }
 
 /// Where the words go. Typing stops for good once it is impossible: `lost` says why.
@@ -173,9 +193,9 @@ impl Output {
             return;
         }
         if win::foreground() != self.target {
-            self.lost = Some("Окно сменилось");
+            self.lost = Some(t(["The window changed", "Das Fenster hat gewechselt", "Окно сменилось"]));
         } else if win::refuses_input(self.target) || !win::type_text(&text[self.typed..]) {
-            self.lost = Some("Окно не принимает ввод");
+            self.lost = Some(t(["The window refuses input", "Das Fenster nimmt keine Eingaben an", "Окно не принимает ввод"]));
         } else {
             self.typed = text.len();
         }
@@ -187,6 +207,7 @@ impl Output {
 fn record(
     engine: &Engine,
     s: &store::Settings,
+    (stream, rate): (cpal::Stream, u32),
     target: HWND,
     held: Option<u16>,
     rx: &mpsc::Receiver<Msg>,
@@ -198,13 +219,11 @@ fn record(
     let dictionary = Dictionary::parse(
         &std::fs::read_to_string(store::dir().join(store::DICTIONARY)).unwrap_or_default(),
     );
-    let (stream, rate) = microphone(&s.microphone, tx.clone())?;
     let mut resampler = Resampler::new(rate);
     let mut tr = engine.start(&s.langs, dictionary);
     let start = Instant::now();
     let mut reload = false;
     let mut unplugged = false;
-    shared.lock().unwrap().stage = Stage::Recording;
     loop {
         // The agent hears Esc as a hotkey, but not while the keys of "hold to talk" are down.
         if shared.lock().unwrap().cancel || win::down(VK_ESCAPE) {
@@ -212,16 +231,15 @@ fn record(
             if !text.is_empty() {
                 *last = text;
             }
-            return Ok("Отменено");
+            return Ok(t(["Cancelled", "Abgebrochen", "Отменено"]));
         }
         if held.is_some_and(|key| !win::down(key)) || start.elapsed().as_secs() >= LIMIT {
             break;
         }
         match rx.recv_timeout(Duration::from_millis(30)) {
             Ok(Msg::Audio(x)) => {
-                let level = (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt();
                 tr.push(&resampler.push(&x));
-                shared.lock().unwrap().level = level;
+                shared.lock().unwrap().level = loudness(&x);
             }
             Ok(Msg::Toggle) => break,
             Ok(Msg::Reload) => reload = true,
@@ -271,18 +289,19 @@ fn record(
         *last = text;
     }
     if !rest.is_empty() {
-        let why = out.lost.unwrap_or("Клавиши Ctrl, Alt или Shift были зажаты");
-        return Err(if win::copy(&rest) {
-            format!("{why}. Текст в буфере обмена: Ctrl+V")
+        let why = out.lost.unwrap_or(t(["Ctrl, Alt or Shift was held down", "Strg, Alt oder Umschalt war gedrückt", "Были зажаты Ctrl, Alt или Shift"]));
+        let how = if win::copy(&rest) {
+            t(["Paste the text with Ctrl+V", "Text mit Strg+V einfügen", "Вставьте текст: Ctrl+V"])
         } else {
-            format!("{why}. Текст можно скопировать из меню в трее")
-        });
+            t(["Copy the text from the tray menu", "Text im Infobereich-Menü kopieren", "Скопируйте текст из меню в трее"])
+        };
+        return Err(format!("{why}. {how}"));
     }
     if unplugged {
-        return Err("Микрофон отключился, запись остановлена".into());
+        return Err(t(["The microphone was disconnected", "Das Mikrofon wurde getrennt", "Микрофон отключился"]).into());
     }
     if silent {
-        return Err("Речь не распознана".into());
+        return Err(t(["No speech recognized", "Keine Sprache erkannt", "Речь не распознана"]).into());
     }
-    Ok("Готово")
+    Ok(t(["Done", "Fertig", "Готово"]))
 }

@@ -1,5 +1,8 @@
 //! Settings file and model downloads.
-use crate::catalog;
+use crate::{
+    catalog,
+    text::{INTERFACE, t},
+};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -8,11 +11,49 @@ use std::{
     time::Duration,
 };
 
+/// A key with the modifiers of RegisterHotKey: 1 Alt, 2 Ctrl, 4 Shift, 8 Win.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Hotkey {
+    pub mods: u32,
+    /// Virtual key code.
+    pub key: u16,
+}
+
+impl Hotkey {
+    const DEFAULT: Self = Self { mods: 3, key: 0x20 };
+
+    /// "modifiers:key", or the number that version 0.1 stored.
+    fn parse(text: &str) -> Option<Self> {
+        let (mods, key) = match text {
+            "0" => (3, 0x20),
+            "1" => (6, 0x20),
+            "2" => (0, 0x77),
+            "3" => (0, 0x78),
+            _ => {
+                let (mods, key) = text.split_once(':')?;
+                (mods.parse().ok()?, key.parse().ok()?)
+            }
+        };
+        Some(Self { mods, key }).filter(|h| h.usable())
+    }
+
+    /// Keys that type or move something need Ctrl, Alt or Win; taking them alone would disable them everywhere.
+    pub fn usable(self) -> bool {
+        let modifier = matches!(self.key, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
+        // mouse buttons, Caps Lock, input method keys, Esc (cancels), Num Lock, what is not a key
+        let never = modifier || matches!(self.key, 0..=7 | 0x14..=0x1B | 0x90 | 0xE5 | 0xE7 | 0xFF..);
+        // F1-F24, Pause, Scroll Lock, browser and media keys
+        let alone = matches!(self.key, 0x70..=0x87 | 0x13 | 0x91 | 0xA6..=0xB7);
+        !never && self.mods < 16 && (alone || self.mods & 0b1011 != 0)
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
+    /// The place in `INTERFACE`; None: as in Windows.
+    pub interface: Option<usize>,
     pub langs: Vec<String>,
-    /// 0..HOTKEYS
-    pub hotkey: usize,
+    pub hotkey: Hotkey,
     pub hold: bool,
     /// Empty: the system default.
     pub microphone: String,
@@ -20,13 +61,13 @@ pub struct Settings {
 
 pub const SETTINGS: &str = "settings.txt";
 pub const DICTIONARY: &str = "dictionary.txt";
-pub const HOTKEYS: [&str; 4] = ["Ctrl + Alt + Space", "Ctrl + Shift + Space", "F8", "F9"];
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            interface: None,
             langs: ["ru", "en", "de"].map(String::from).to_vec(),
-            hotkey: 0,
+            hotkey: Hotkey::DEFAULT,
             hold: false,
             microphone: String::new(),
         }
@@ -38,6 +79,7 @@ impl Settings {
         let mut s = Self::default();
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
             match k {
+                "interface" => s.interface = INTERFACE.iter().position(|l| l.0 == v),
                 "langs" => {
                     s.langs = v
                         .split(',')
@@ -45,7 +87,7 @@ impl Settings {
                         .map(String::from)
                         .collect()
                 }
-                "hotkey" => s.hotkey = v.parse().ok().filter(|&n| n < HOTKEYS.len()).unwrap_or(0),
+                "hotkey" => s.hotkey = Hotkey::parse(v).unwrap_or(Hotkey::DEFAULT),
                 "hold" => s.hold = v == "1",
                 "microphone" => s.microphone = v.to_string(),
                 _ => {}
@@ -60,9 +102,11 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "langs={}\nhotkey={}\nhold={}\nmicrophone={}\n",
+            "interface={}\nlangs={}\nhotkey={}:{}\nhold={}\nmicrophone={}\n",
+            self.interface.map_or("", |i| INTERFACE[i].0),
             self.langs.join(","),
-            self.hotkey,
+            self.hotkey.mods,
+            self.hotkey.key,
             self.hold as u8,
             self.microphone.replace(['\r', '\n'], "")
         )
@@ -90,39 +134,73 @@ pub fn present(dir: &Path, f: &catalog::File) -> bool {
     fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.size)
 }
 
-/// Downloads one model and keeps it only if it is exactly the file we expect.
-pub fn download(dir: &Path, f: &catalog::File, mut progress: impl FnMut(u64)) -> Result<(), String> {
+/// Downloads one model and keeps it only if it is exactly the file we expect. `progress` gets
+/// the bytes of this file that are on disk.
+pub fn download(dir: &Path, f: &catalog::File, progress: impl FnMut(u64)) -> Result<(), String> {
+    fetch(&format!("{}{}", catalog::BASE, f.name), dir, f, progress)
+}
+
+fn fetch(url: &str, dir: &Path, f: &catalog::File, mut progress: impl FnMut(u64)) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", f.name);
     fs::create_dir_all(dir).map_err(|e| fail(&e))?;
     let part = dir.join(format!("{}.part", f.name));
+    for wait in [1, 3, 0] {
+        match resume(url, &part, f, &mut progress) {
+            Ok(()) => break,
+            Err(e) if wait == 0 => return Err(fail(&e)),
+            Err(_) => std::thread::sleep(Duration::from_secs(wait)),
+        }
+    }
+    let data = fs::read(&part).map_err(|e| fail(&e))?;
+    let got: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    if got != f.sha256 {
+        let _ = fs::remove_file(&part);
+        return Err(fail(&t(["the checksum is wrong", "die Prüfsumme stimmt nicht", "контрольная сумма не совпала"])));
+    }
+    fs::rename(&part, dir.join(f.name)).map_err(|e| fail(&e))
+}
+
+/// Downloads what `part` still lacks.
+fn resume(url: &str, part: &Path, f: &catalog::File, progress: &mut impl FnMut(u64)) -> Result<(), String> {
+    let mut have = fs::metadata(part).map_or(0, |m| m.len());
+    if have == f.size {
+        return Ok(());
+    }
     // a dead connection must end in an error, not in an endless progress bar
     let agent = ureq::AgentBuilder::new().timeout_read(Duration::from_secs(30)).build();
-    let response = agent.get(&format!("{}{}", catalog::BASE, f.name))
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) => fail(&format!("сервер ответил {code}")),
-            ureq::Error::Transport(t) => fail(&format!("нет связи с huggingface.co ({})", t.kind())),
-        })?;
-    let mut body = response.into_reader().take(f.size + 1);
-    let mut file = fs::File::create(&part).map_err(|e| fail(&e))?;
-    let mut hash = Sha256::new();
+    let mut request = agent.get(url);
+    if (1..f.size).contains(&have) {
+        request = request.set("Range", &format!("bytes={have}-"));
+    }
+    let lost = t(["no connection to the server", "keine Verbindung zum Server", "нет связи с сервером"]);
+    let response = request.call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => {
+            format!("{} {code}", t(["the server answered", "der Server antwortete", "сервер ответил"]))
+        }
+        ureq::Error::Transport(e) => format!("{lost} ({})", e.kind()),
+    })?;
+    let mut options = fs::OpenOptions::new();
+    let mut file = if response.status() == 206 {
+        options.append(true)
+    } else {
+        have = 0;
+        options.write(true).truncate(true)
+    }
+    .create(true)
+    .open(part)
+    .map_err(|e| e.to_string())?;
+    let mut body = response.into_reader().take(f.size - have + 1);
     let mut buf = [0; 65536];
     loop {
-        let n = body.read(&mut buf).map_err(|e| fail(&e))?;
+        progress(have);
+        let n = body.read(&mut buf).map_err(|e| format!("{lost} ({e})"))?;
         if n == 0 {
             break;
         }
-        hash.update(&buf[..n]);
-        file.write_all(&buf[..n]).map_err(|e| fail(&e))?;
-        progress(n as u64);
+        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        have += n as u64;
     }
-    drop(file);
-    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if got != f.sha256 {
-        let _ = fs::remove_file(&part);
-        return Err(fail(&"контрольная сумма не совпала"));
-    }
-    fs::rename(&part, dir.join(f.name)).map_err(|e| fail(&e))
+    if have < f.size { Err(lost.into()) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -135,8 +213,51 @@ mod tests {
         s.hold = true;
         s.langs = vec!["de".into()];
         assert_eq!(Settings::parse(&s.format()), s);
-        let bad = Settings::parse("langs=xx,ru\nhotkey=99\n???");
-        assert_eq!((bad.langs.as_slice(), bad.hotkey), (&["ru".to_string()][..], 0));
+        let bad = Settings::parse("langs=xx,ru\nhotkey=99\ninterface=xx\n???");
+        assert_eq!((bad.langs.as_slice(), bad.hotkey, bad.interface), (&["ru".to_string()][..], Hotkey::DEFAULT, None));
+    }
+
+    #[test]
+    fn hotkeys() {
+        let key = |s| Hotkey::parse(s).map(|h| (h.mods, h.key));
+        assert_eq!(key("2"), Some((0, 0x77))); // F8 of version 0.1
+        assert_eq!(key("2:75"), Some((2, 75)));
+        for bad in ["0:75", "4:75", "2:27", "2:17", "2:1", "16:75", "2:", "x"] {
+            assert_eq!(key(bad), None, "{bad}");
+        }
+    }
+
+    /// The connection breaks in the middle; the second request asks only for the rest.
+    #[test]
+    fn resumes_a_broken_download() {
+        const DATA: &[u8] = b"0123456789";
+        let file = catalog::File {
+            name: "resume-test",
+            size: 10,
+            sha256: "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882",
+        };
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let serve = std::thread::spawn(move || {
+            let answer = |head: &str, body: &[u8]| {
+                let (mut s, _) = server.accept().unwrap();
+                let mut request = [0; 4096];
+                let n = s.read(&mut request).unwrap();
+                s.write_all(head.as_bytes()).unwrap();
+                s.write_all(body).unwrap();
+                String::from_utf8_lossy(&request[..n]).to_lowercase()
+            };
+            let first = answer("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n", &DATA[..4]);
+            let second = answer("HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\n\r\n", &DATA[4..]);
+            (first, second)
+        });
+        let dir = std::env::temp_dir().join(format!("voice-auto-{}", std::process::id()));
+        let mut seen = 0;
+        fetch(&url, &dir, &file, |n| seen = n).unwrap();
+        let (first, second) = serve.join().unwrap();
+        assert!(!first.contains("range:") && second.contains("range: bytes=4-"), "{second}");
+        assert_eq!((fs::read(dir.join(file.name)).unwrap().as_slice(), seen), (DATA, 10));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

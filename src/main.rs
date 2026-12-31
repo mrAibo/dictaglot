@@ -1,22 +1,22 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! One exe, two processes: the resident agent (tray, hotkey, indicator, recognition) and the
-//! settings window (`--settings`), which costs memory only while it is open.
+//! windows (`--window`, `--settings`), which cost memory only while they are open.
 
 #[cfg(windows)]
 mod agent;
 #[cfg(windows)]
-mod settings_window;
-#[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod window;
 #[cfg(windows)]
 mod worker;
 
 #[cfg(windows)]
 fn main() {
-    if std::env::args().any(|a| a == "--settings") {
-        settings_window::run();
-    } else {
-        agent::run();
+    match std::env::args().nth(1).as_deref() {
+        Some("--window") => window::run(window::Page::Main),
+        Some("--settings") => window::run(window::Page::Settings),
+        _ => agent::run(),
     }
 }
 

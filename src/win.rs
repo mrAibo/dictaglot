@@ -1,5 +1,10 @@
 //! Small helpers over WinAPI.
+use voice_auto::{
+    store::{Hotkey, Settings},
+    text,
+};
 use windows_sys::Win32::{
+    Globalization::GetUserDefaultUILanguage,
     Foundation::{CloseHandle, GlobalFree, HANDLE, HWND},
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
     System::{DataExchange::*, Memory::*, Registry::*, Threading::*},
@@ -8,6 +13,64 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
     },
 };
+
+/// The interface language: as chosen, else as in Windows.
+pub fn apply_language(s: &Settings) {
+    text::set(s.interface.unwrap_or_else(|| match unsafe { GetUserDefaultUILanguage() } & 0x3FF {
+        0x07 => 1, // German
+        0x19 => 2, // Russian
+        _ => 0,
+    }));
+}
+
+/// The key that is down, modifiers and mouse buttons aside.
+pub fn pressed_key() -> Option<u16> {
+    let modifier = |key: &u16| matches!(key, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
+    (0x08..=0xFE).filter(|key| !modifier(key)).find(|&key| down(key))
+}
+
+/// The modifiers that are down, as in `Hotkey`.
+pub fn modifiers() -> u32 {
+    [(VK_MENU, 1), (VK_CONTROL, 2), (VK_SHIFT, 4), (VK_LWIN, 8), (VK_RWIN, 8)]
+        .into_iter()
+        .filter(|(key, _)| down(*key))
+        .fold(0, |sum, (_, bit)| sum | bit)
+}
+
+pub fn hotkey_name(h: Hotkey) -> String {
+    let mods = [(2, "Ctrl + "), (1, "Alt + "), (4, "Shift + "), (8, "Win + ")];
+    let mut name: String = mods.iter().filter(|m| h.mods & m.0 != 0).map(|m| m.1).collect();
+    match h.key {
+        VK_SPACE => name.push_str("Space"),
+        VK_F1..=VK_F24 => name.push_str(&format!("F{}", h.key - VK_F1 + 1)),
+        VK_0..=VK_9 | VK_A..=VK_Z => name.push(h.key as u8 as char),
+        VK_PAUSE => name.push_str("Pause"),
+        _ => {
+            let mut buf = [0u16; 32];
+            let n = unsafe {
+                let scan = MapVirtualKeyW(h.key as u32, MAPVK_VK_TO_VSC_EX);
+                let extended = (scan >> 8 != 0) as u32;
+                GetKeyNameTextW(((scan & 0xFF) << 16 | extended << 24) as i32, buf.as_mut_ptr(), buf.len() as i32)
+            };
+            match n {
+                1.. => name.push_str(&String::from_utf16_lossy(&buf[..n as usize])),
+                _ => name.push_str(&format!("#{}", h.key)),
+            }
+        }
+    }
+    name
+}
+
+/// Whether no other program has taken the hotkey.
+pub fn hotkey_free(h: Hotkey) -> bool {
+    unsafe {
+        let free = RegisterHotKey(std::ptr::null_mut(), 1, h.mods, h.key as u32) != 0;
+        if free {
+            UnregisterHotKey(std::ptr::null_mut(), 1);
+        }
+        free
+    }
+}
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()

@@ -1,5 +1,5 @@
 //! Audio in, text out: chooses the language of each phrase and runs the recognizer that has it.
-use crate::{catalog, words::Dictionary};
+use crate::{catalog, text::t, words::Dictionary};
 use std::{
     collections::{BTreeSet, HashMap},
     io::Read,
@@ -73,7 +73,7 @@ impl Engine {
         let threads = thread::available_parallelism().map_or(1, |n| n.get().min(4));
         let needed: BTreeSet<usize> = plan(langs).into_iter().map(|(_, i)| i).collect();
         if needed.is_empty() {
-            return Err("Не выбран ни один язык".into());
+            return Err(t(["No language is chosen", "Keine Sprache gewählt", "Не выбран ни один язык"]).into());
         }
         self.models.retain(|i, _| needed.contains(i));
         if langs.len() < 2 {
@@ -109,11 +109,12 @@ impl Engine {
                     (i, job)
                 })
                 .collect();
+            let broken = t(["A model file is damaged", "Eine Modelldatei ist beschädigt", "Файл модели повреждён"]);
             for (i, job) in models {
-                self.models.insert(i, job.join().map_err(|_| "Модель повреждена")??);
+                self.models.insert(i, job.join().map_err(|_| broken)??);
             }
             if let Some(job) = lid {
-                self.lid = Some(job.join().map_err(|_| "Модель повреждена")??);
+                self.lid = Some(job.join().map_err(|_| broken)??);
             }
             Ok(())
         })
@@ -241,7 +242,7 @@ impl Transcriber<'_> {
             return;
         };
         let Some(models) = self.engine.models.get(&i) else {
-            self.error = Some(format!("Модель для «{lang}» не загружена"));
+            self.error = Some(format!("{}: {lang}", t(["The model is not loaded", "Das Modell ist nicht geladen", "Модель не загружена"])));
             return;
         };
         let start = Instant::now();

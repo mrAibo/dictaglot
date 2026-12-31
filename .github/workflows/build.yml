@@ -1,0 +1,45 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # one exe that needs no Visual C++ runtime
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test, with a real model download
+        run: cargo test --release --locked -- --include-ignored
+      - run: cargo build --release --locked
+      - name: The program starts and keeps running
+        run: |
+          $p = Start-Process target/release/voice-auto.exe -PassThru
+          Start-Sleep 5
+          if ($p.HasExited) { throw "exited with $($p.ExitCode)" }
+          Stop-Process $p
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-auto
+          path: target/release/voice-auto.exe
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: voice-auto
+      - run: |
+          sha256sum voice-auto.exe > voice-auto.exe.sha256
+          gh release create "$GITHUB_REF_NAME" voice-auto.exe voice-auto.exe.sha256 --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

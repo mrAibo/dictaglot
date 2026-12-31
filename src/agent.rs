@@ -1,7 +1,7 @@
 //! The resident process: one hidden-until-needed window that owns the tray icon, the hotkeys and
 //! the indicator.
 use crate::{
-    win::{foreground, wide},
+    win::{self, foreground, wide},
     worker::{self, Msg, Shared, Stage, Status},
 };
 use std::{
@@ -10,7 +10,10 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant, SystemTime},
 };
-use voice_auto::store;
+use voice_auto::{
+    store::{self, Hotkey},
+    text::t,
+};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -19,6 +22,9 @@ use windows_sys::Win32::{
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
+/// From the settings window: 1 while the user chooses a hotkey, which must not start a recording; then 0.
+pub const WM_CHOOSING: u32 = WM_APP + 2;
+pub const CLASS: &str = "VoiceAutoAgent";
 const HOTKEY: i32 = 1;
 const ESCAPE: i32 = 2;
 const W: i32 = 520;
@@ -56,18 +62,10 @@ thread_local! {
     static TASKBAR: Cell<u32> = const { Cell::new(0) };
 }
 
-fn open_settings() {
+/// Opens "--window" or "--settings".
+pub fn open(window: &str) {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).arg("--settings").spawn();
-    }
-}
-
-fn hotkey(i: usize) -> (HOT_KEY_MODIFIERS, u16) {
-    match i {
-        0 => (MOD_CONTROL | MOD_ALT, VK_SPACE),
-        1 => (MOD_CONTROL | MOD_SHIFT, VK_SPACE),
-        2 => (0, VK_F8),
-        _ => (0, VK_F9),
+        let _ = std::process::Command::new(exe).arg(window).spawn();
     }
 }
 
@@ -93,11 +91,16 @@ impl Agent {
     fn read_settings(&mut self, hwnd: HWND) {
         self.stamp = stamp();
         self.settings = store::Settings::load();
-        let (mods, key) = hotkey(self.settings.hotkey);
+        win::apply_language(&self.settings);
+        let Hotkey { mods, key } = self.settings.hotkey;
         unsafe {
             UnregisterHotKey(hwnd, HOTKEY);
             if RegisterHotKey(hwnd, HOTKEY, mods | MOD_NOREPEAT, key as u32) == 0 {
-                self.shared.lock().unwrap().say(Err("Горячая клавиша занята, выберите другую в настройках"));
+                self.shared.lock().unwrap().say(Err(t([
+                    "The hotkey is taken, choose another in the settings",
+                    "Das Tastenkürzel ist belegt, wählen Sie ein anderes",
+                    "Горячая клавиша занята, выберите другую",
+                ])));
             }
         }
         let _ = self.tx.send(Msg::Reload);
@@ -273,8 +276,8 @@ fn picture(c: &mut Canvas, s: &Status, levels: &VecDeque<f32>) {
     let dot = |c: &mut Canvas, y: f32, color| c.shape([20.0, y - 5.0, 30.0, y + 5.0], 5.0, color);
     if s.stage != Stage::Recording {
         let (color, line) = match s.stage {
-            Stage::Starting => (AMBER, "Готовлюсь слушать…"),
-            Stage::Finishing => (ACCENT, "Дописываю последние слова…"),
+            Stage::Starting => (AMBER, t(["Getting ready…", "Einen Moment…", "Готовлюсь слушать…"])),
+            Stage::Finishing => (ACCENT, t(["Writing the last words…", "Die letzten Wörter…", "Дописываю последние слова…"])),
             _ => (if s.problem { RED } else { MINT }, s.note.as_str()),
         };
         dot(c, h / 2.0, color);
@@ -286,14 +289,14 @@ fn picture(c: &mut Canvas, s: &Status, levels: &VecDeque<f32>) {
     let lang = if s.lang.is_empty() { "…".into() } else { s.lang[..s.lang.find(['-', '_']).unwrap_or(s.lang.len())].to_uppercase() };
     c.text(&lang, [42, 16, 92, 38], 13, 0xFFFFFF, DT_CENTER);
     for (i, level) in levels.iter().enumerate() {
-        let (x, tall) = (108.0 + i as f32 * 6.0, 1.5 + (level * 14.0).sqrt().min(1.0) * 10.5);
+        let (x, tall) = (108.0 + i as f32 * 6.0, 1.5 + level * 10.5);
         let fresh = i as f32 / BARS as f32;
         c.shape([x, 27.0 - tall, x + 3.0, 27.0 + tall], 1.5, mix(EDGE, MINT, 0.25 + 0.75 * fresh));
     }
     let time = format!("{}:{:02}", s.seconds / 60, s.seconds % 60);
     c.text(&time, [440, 16, W - 20, 38], 14, DIM, DT_RIGHT);
     match tail(&s.preview) {
-        "" => c.text("Говорите. Esc — отменить", [20, 46, W - 20, 74], 16, DIM, DT_LEFT),
+        "" => c.text(t(["Speak. Esc cancels", "Sprechen Sie. Esc bricht ab", "Говорите. Esc — отменить"]), [20, 46, W - 20, 74], 16, DIM, DT_LEFT),
         words => c.text(words, [20, 46, W - 20, 74], 16, TEXT, DT_LEFT),
     }
 }
@@ -336,7 +339,7 @@ unsafe fn draw(hwnd: HWND, s: &Status, levels: &VecDeque<f32>) {
     }
 }
 
-unsafe fn tray(hwnd: HWND, action: NOTIFY_ICON_MESSAGE, hotkey: usize) {
+unsafe fn tray(hwnd: HWND, action: NOTIFY_ICON_MESSAGE, hotkey: Hotkey) {
     unsafe {
         let mut data: NOTIFYICONDATAW = std::mem::zeroed();
         data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -345,23 +348,28 @@ unsafe fn tray(hwnd: HWND, action: NOTIFY_ICON_MESSAGE, hotkey: usize) {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as *const u16);
-        for (d, s) in data.szTip.iter_mut().zip(wide(&format!("Voice Auto: {}", store::HOTKEYS[hotkey]))) {
+        for (d, s) in data.szTip.iter_mut().zip(wide(&format!("Voice Auto: {}", win::hotkey_name(hotkey)))) {
             *d = s;
         }
         Shell_NotifyIconW(action, &data);
     }
 }
 
-unsafe fn menu(hwnd: HWND, stage: Stage, hotkey: usize) {
+unsafe fn menu(hwnd: HWND, stage: Stage, hotkey: Hotkey) {
     unsafe {
-        let start = if stage == Stage::Idle { "Начать диктовку" } else { "Закончить диктовку" };
+        let start = if stage == Stage::Idle {
+            t(["Start dictation", "Diktat starten", "Начать диктовку"])
+        } else {
+            t(["Finish dictation", "Diktat beenden", "Закончить диктовку"])
+        };
         let menu = CreatePopupMenu();
         for (id, label) in [
             // after the tab: the key, at the right edge
-            (1, format!("{start}\t{}", store::HOTKEYS[hotkey]).as_str()),
-            (2, "Скопировать последний текст"),
-            (3, "Настройки…"),
-            (4, "Выход"),
+            (1, format!("{start}\t{}", win::hotkey_name(hotkey)).as_str()),
+            (2, t(["Copy the last text", "Letzten Text kopieren", "Скопировать последний текст"])),
+            (5, t(["Open Voice Auto", "Voice Auto öffnen", "Открыть Voice Auto"])),
+            (3, t(["Settings…", "Einstellungen…", "Настройки…"])),
+            (4, t(["Quit", "Beenden", "Выход"])),
         ] {
             AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
         }
@@ -389,15 +397,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         match msg {
             WM_HOTKEY if wp as i32 == ESCAPE => with(&mut |a| a.shared.lock().unwrap().cancel = true),
             WM_HOTKEY => with(&mut |a| {
-                let held = a.settings.hold.then(|| hotkey(a.settings.hotkey).1);
+                let held = a.settings.hold.then_some(a.settings.hotkey.key);
                 a.toggle(hwnd, held);
             }),
             WM_TIMER => with(&mut |a| a.tick(hwnd)),
-            WM_TRAY if lp as u32 == WM_LBUTTONUP => open_settings(),
+            WM_TRAY if lp as u32 == WM_LBUTTONUP => open("--window"),
             WM_TRAY if lp as u32 == WM_RBUTTONUP => {
-                let mut state = (Stage::Idle, 0);
-                with(&mut |a| state = (a.shared.lock().unwrap().stage, a.settings.hotkey));
-                menu(hwnd, state.0, state.1);
+                let mut state = None;
+                with(&mut |a| state = Some((a.shared.lock().unwrap().stage, a.settings.hotkey)));
+                if let Some((stage, hotkey)) = state {
+                    menu(hwnd, stage, hotkey);
+                }
             }
             WM_COMMAND => match wp & 0xffff {
                 // from the menu the focus is on us, so give it back before typing
@@ -408,13 +418,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 2 => with(&mut |a| {
                     let _ = a.tx.send(Msg::CopyLast);
                 }),
-                3 => open_settings(),
+                3 => open("--settings"),
+                5 => open("--window"),
                 4 => {
-                    tray(hwnd, NIM_DELETE, 0);
+                    tray(hwnd, NIM_DELETE, store::Settings::default().hotkey);
                     PostQuitMessage(0);
                 }
                 _ => {}
             },
+            WM_CHOOSING if wp == 1 => {
+                UnregisterHotKey(hwnd, HOTKEY);
+            }
+            WM_CHOOSING => with(&mut |a| {
+                a.read_settings(hwnd);
+                tray(hwnd, NIM_MODIFY, a.settings.hotkey);
+            }),
             _ if msg == TASKBAR.get() => with(&mut |a| tray(hwnd, NIM_ADD, a.settings.hotkey)),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -427,11 +445,11 @@ pub fn run() {
         SetProcessDPIAware();
         CreateMutexW(std::ptr::null(), 0, wide("Local\\VoiceAutoAgent").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            open_settings();
+            open("--window");
             return;
         }
         let instance = GetModuleHandleW(std::ptr::null());
-        let class = wide("VoiceAutoAgent");
+        let class = wide(CLASS);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
@@ -443,7 +461,7 @@ pub fn run() {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             class.as_ptr(),
-            wide("Voice Auto").as_ptr(),
+            wide("Voice Auto Agent").as_ptr(),
             WS_POPUP,
             0,
             0,
@@ -480,7 +498,7 @@ pub fn run() {
         AGENT.with(|a| *a.borrow_mut() = Some(agent));
         SetTimer(hwnd, 1, 200, None);
         if first {
-            open_settings();
+            open("--window");
         }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
