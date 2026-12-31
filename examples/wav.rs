@@ -1,5 +1,5 @@
 //! cargo run --release --example wav -- MODEL_DIR ru,en,de file.wav
-use voice_auto::{audio::Resampler, engine::Engine};
+use dictaglot::{audio::Resampler, engine::Engine};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().collect();
     let langs: Vec<String> = a[2].split(',').map(String::from).collect();

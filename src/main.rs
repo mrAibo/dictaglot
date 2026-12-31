@@ -12,6 +12,7 @@ mod window;
 mod worker;
 
 fn main() {
+    dictaglot::store::adopt_old_folder();
     match std::env::args().nth(1).as_deref() {
         Some("--window") => window::run(window::Page::Main),
         Some("--settings") => window::run(window::Page::Settings),

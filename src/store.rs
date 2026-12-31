@@ -113,7 +113,7 @@ impl Settings {
     }
 }
 
-/// %APPDATA%\VoiceAuto; ~/Library/Application Support/VoiceAuto; ~/.local/share/VoiceAuto
+/// %APPDATA%\Dictaglot; ~/Library/Application Support/Dictaglot; ~/.local/share/Dictaglot
 pub fn dir() -> PathBuf {
     let home = |path: &str| std::env::home_dir().map(|h| h.join(path));
     if cfg!(windows) {
@@ -124,7 +124,15 @@ pub fn dir() -> PathBuf {
         std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or(home(".local/share"))
     }
     .unwrap_or_else(std::env::temp_dir)
-    .join("VoiceAuto")
+    .join("Dictaglot")
+}
+
+/// The program was called Voice Auto before: takes over its settings and models.
+pub fn adopt_old_folder() {
+    let dir = dir();
+    if !dir.exists() {
+        let _ = fs::rename(dir.with_file_name("VoiceAuto"), dir);
+    }
 }
 
 /// Changes when the settings, the dictionary or the models do.
@@ -266,7 +274,7 @@ mod tests {
             let second = answer("HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\n\r\n", &DATA[4..]);
             (first, second)
         });
-        let dir = std::env::temp_dir().join(format!("voice-auto-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dictaglot-{}", std::process::id()));
         let mut seen = 0;
         fetch(&url, &dir, &file, |n| seen = n).unwrap();
         let (first, second) = serve.join().unwrap();
@@ -278,7 +286,7 @@ mod tests {
     #[test]
     #[ignore = "needs the network"]
     fn downloads_and_verifies() {
-        let dir = std::env::temp_dir().join("voice-auto-dl");
+        let dir = std::env::temp_dir().join("dictaglot-dl");
         download(&dir, &catalog::VAD, |_| {}).unwrap();
         assert!(present(&dir, &catalog::VAD));
     }

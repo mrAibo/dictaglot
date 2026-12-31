@@ -19,7 +19,7 @@ use tray_icon::{
     TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuItem},
 };
-use voice_auto::{store, text::t};
+use dictaglot::{store, text::t};
 
 const W: f32 = 520.0;
 const H: f32 = 84.0;
@@ -100,7 +100,7 @@ impl Agent {
         for (id, label) in [
             ("start", format!("{start} ({})", system::hotkey_name(self.settings.hotkey)).as_str()),
             ("copy", t(["Copy the last text", "Letzten Text kopieren", "Скопировать последний текст"])),
-            ("open", t(["Open Voice Auto", "Voice Auto öffnen", "Открыть Voice Auto"])),
+            ("open", t(["Open Dictaglot", "Dictaglot öffnen", "Открыть Dictaglot"])),
             ("settings", t(["Settings…", "Einstellungen…", "Настройки…"])),
             ("quit", t(["Quit", "Beenden", "Выход"])),
         ] {
@@ -255,7 +255,7 @@ pub fn run() {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Voice Auto Agent")
+            .with_title("Dictaglot Agent")
             .with_inner_size([W, H])
             .with_decorations(false)
             .with_resizable(false)
@@ -275,7 +275,7 @@ pub fn run() {
         ..Default::default()
     };
     let result = eframe::run_native(
-        "Voice Auto Agent",
+        "Dictaglot Agent",
         options,
         Box::new(move |cc| {
             #[cfg(target_os = "macos")]
@@ -294,7 +294,7 @@ pub fn run() {
             system::listen(system::AGENT, move |message| hear(Event::Socket(message)));
 
             let icon = tray_icon::Icon::from_rgba(include_bytes!("../assets/icon64.rgba").to_vec(), 64, 64)?;
-            let tray = TrayIconBuilder::new().with_icon(icon).with_tooltip("Voice Auto").with_id("voice-auto").build();
+            let tray = TrayIconBuilder::new().with_icon(icon).with_tooltip("Dictaglot").with_id("dictaglot").build();
             let (tx, rx) = mpsc::channel();
             let shared = Shared::default();
             let first = !store::dir().join(store::SETTINGS).exists();
@@ -329,7 +329,7 @@ pub fn run() {
         }),
     );
     if let Err(e) = result {
-        eprintln!("Voice Auto: {e}");
+        eprintln!("Dictaglot: {e}");
         std::process::exit(1);
     }
 }

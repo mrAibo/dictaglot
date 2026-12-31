@@ -694,6 +694,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
+name = "dictaglot"
+version = "0.2.0"
+dependencies = [
+ "arboard",
+ "cpal",
+ "eframe",
+ "enigo",
+ "flate2",
+ "global-hotkey",
+ "hound",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "sha2",
+ "tinyasr",
+ "tray-icon",
+ "ureq",
+ "windows-sys 0.60.2",
+ "winit",
+ "winresource",
+ "x11rb",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3355,30 +3379,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "voice-auto"
-version = "0.2.0"
-dependencies = [
- "arboard",
- "cpal",
- "eframe",
- "enigo",
- "flate2",
- "global-hotkey",
- "hound",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "raw-window-handle",
- "sha2",
- "tinyasr",
- "tray-icon",
- "ureq",
- "windows-sys 0.60.2",
- "winit",
- "winresource",
- "x11rb",
-]
 
 [[package]]
 name = "walkdir"

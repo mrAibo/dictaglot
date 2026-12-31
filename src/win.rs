@@ -1,6 +1,6 @@
 //! Small helpers over WinAPI. `unix.rs` has the same functions for the other systems.
 use eframe::egui;
-use voice_auto::{
+use dictaglot::{
     store::{Hotkey, Settings},
     text,
 };
@@ -23,7 +23,7 @@ pub const FONTS: [&str; 2] = ["segoeui.ttf", "seguisb.ttf"];
 
 /// From the settings window: 1 while the user chooses a hotkey, which must not start a recording; then 0.
 pub const WM_CHOOSING: u32 = WM_APP + 2;
-pub const CLASS: &str = "VoiceAutoAgent";
+pub const CLASS: &str = "DictaglotAgent";
 
 pub fn font_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default()).join("Fonts")
@@ -241,7 +241,7 @@ pub fn autostart() -> bool {
         RegGetValueW(
             HKEY_CURRENT_USER,
             wide(RUN).as_ptr(),
-            wide("VoiceAuto").as_ptr(),
+            wide("Dictaglot").as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -256,7 +256,7 @@ pub fn set_autostart(on: bool) -> bool {
             return RegDeleteKeyValueW(
                 HKEY_CURRENT_USER,
                 wide(RUN).as_ptr(),
-                wide("VoiceAuto").as_ptr(),
+                wide("Dictaglot").as_ptr(),
             ) == 0;
         }
         let Ok(exe) = std::env::current_exe() else {
@@ -266,7 +266,7 @@ pub fn set_autostart(on: bool) -> bool {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
             wide(RUN).as_ptr(),
-            wide("VoiceAuto").as_ptr(),
+            wide("Dictaglot").as_ptr(),
             REG_SZ,
             value.as_ptr().cast(),
             (value.len() * 2) as u32,

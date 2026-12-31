@@ -1,9 +1,9 @@
 [package]
-name = "voice-auto"
+name = "dictaglot"
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
-description = "Voice Auto: офлайн-диктовка с автоопределением языка (TinyASR)"
+description = "Dictaglot: офлайн-диктовка с автоопределением языка (TinyASR)"
 
 [dependencies]
 tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }

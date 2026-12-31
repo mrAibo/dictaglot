@@ -1,4 +1,4 @@
-# Voice Auto
+# Dictaglot
 
 **English** · [Deutsch](README.de.md) · [Русский](README.ru.md)
 
@@ -14,26 +14,26 @@ Dictation into any window on Windows, Linux and macOS. Press a hotkey, speak, an
 
 ## Installation
 
-Download the file for your system from [Releases](https://github.com/mrAibo/voice-auto/releases).
+Download the file for your system from [Releases](../../releases).
 
 ### Windows
-Run `voice-auto.exe`; there is nothing to install. The file is not signed yet, so SmartScreen may warn you: choose "More info" → "Run anyway".
+Run `dictaglot.exe`; there is nothing to install. The file is not signed yet, so SmartScreen may warn you: choose "More info" → "Run anyway".
 
 ### Linux
 For 64-bit PCs (x86-64), glibc 2.35 or newer.
 
 Ubuntu 22.04+, Debian 12+ and related systems:
 ```bash
-sudo apt install ./voice-auto-linux.deb
+sudo apt install ./dictaglot-linux.deb
 ```
-Then open "Voice Auto" from the applications menu.
+Then open "Dictaglot" from the applications menu.
 
-On other systems unpack `voice-auto-linux.tar.gz` and run `voice-auto`. It needs the ALSA, OpenGL and `libxkbcommon-x11` libraries.
+On other systems unpack `dictaglot-linux.tar.gz` and run `dictaglot`. It needs the ALSA, OpenGL and `libxkbcommon-x11` libraries.
 
 ### macOS
 macOS 11 or newer, Intel and Apple Silicon.
 
-1. Unpack `voice-auto-macos.zip` and move "Voice Auto" to Applications.
+1. Unpack `dictaglot-macos.zip` and move "Dictaglot" to Applications.
 2. Open it. The app is not notarized by Apple, so macOS refuses the first time. Go to System Settings → Privacy & Security and click "Open Anyway".
 3. In the same place allow "Accessibility", so that the program can type, and "Microphone".
 
@@ -78,7 +78,7 @@ A line with `=` replaces what was heard with what you want to see. A line withou
 
 **Windows.** Text cannot be typed into windows that run as administrator; it goes to the clipboard.
 
-**Linux.** Everything works in an X11 session. Wayland does not let programs type into other windows or listen for keys. There, assign a shortcut to the command `voice-auto --toggle` in the system settings and paste the text with `Ctrl+V`; `Esc` does not cancel the recording. In GNOME the tray icon needs the AppIndicator extension, which Ubuntu already has.
+**Linux.** Everything works in an X11 session. Wayland does not let programs type into other windows or listen for keys. There, assign a shortcut to the command `dictaglot --toggle` in the system settings and paste the text with `Ctrl+V`; `Esc` does not cancel the recording. In GNOME the tray icon needs the AppIndicator extension, which Ubuntu already has.
 
 **Linux and macOS.** The hotkey can use Space, A–Z, the digits and F1–F24.
 
@@ -88,9 +88,9 @@ Models, settings and the dictionary are in one folder:
 
 | System | Folder |
 |---|---|
-| Windows | `%APPDATA%\VoiceAuto` |
-| Linux | `~/.local/share/VoiceAuto` |
-| macOS | `~/Library/Application Support/VoiceAuto` |
+| Windows | `%APPDATA%\Dictaglot` |
+| Linux | `~/.local/share/Dictaglot` |
+| macOS | `~/Library/Application Support/Dictaglot` |
 
 The models come from [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR), and every file is checked against a known checksum.
 
@@ -98,7 +98,7 @@ The models come from [Hugging Face](https://huggingface.co/TelegramMessenger/Tin
 
 1. In the settings turn off "Start when I sign in".
 2. Quit the program from the tray menu.
-3. Delete it: the file `voice-auto.exe`, `sudo apt remove voice-auto`, or "Voice Auto" in Applications.
+3. Delete it: the file `dictaglot.exe`, `sudo apt remove dictaglot`, or "Dictaglot" in Applications.
 4. Delete the data folder from the table above.
 
 ## Building from source
@@ -126,4 +126,4 @@ The Windows file is **not signed yet**; an application to SignPath Foundation is
 
 ## License
 
-Voice Auto: [MIT](LICENSE). Recognition: [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. The TinyASR models (Telegram) were trained on YODAS (CC BY 3.0), among other data.
+Dictaglot: [MIT](LICENSE). Recognition: [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. The TinyASR models (Telegram) were trained on YODAS (CC BY 3.0), among other data.
