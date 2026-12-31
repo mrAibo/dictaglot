@@ -116,6 +116,14 @@ cargo run --release --example wav -- MODEL_FOLDER ru,en,de file.wav
 ```
 GitHub builds and tests all three versions for every pull request and for `main`. A tag such as `v0.2.0` creates a release.
 
+## Code signing policy
+
+The Windows file is **not signed yet**; an application to SignPath Foundation is being prepared. Once accepted: free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Committer, reviewer and approver: [mrAibo](https://github.com/mrAibo).
+- Only files that GitHub Actions built from this repository are signed, and every release is approved by hand.
+- Privacy: this program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only connection it makes is to download the models from Hugging Face ([privacy policy](https://huggingface.co/privacy)) after you click "Download".
+
 ## License
 
 Voice Auto: [MIT](LICENSE). Recognition: [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. The TinyASR models (Telegram) were trained on YODAS (CC BY 3.0), among other data.

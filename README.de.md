@@ -116,6 +116,14 @@ cargo run --release --example wav -- MODELLORDNER ru,en,de datei.wav
 ```
 GitHub baut und testet alle drei Versionen für jeden Pull Request und für `main`. Ein Tag wie `v0.2.0` erzeugt ein Release.
 
+## Richtlinie zur Codesignatur (Code signing policy)
+
+Die Windows-Datei ist **noch nicht signiert**; ein Antrag bei SignPath Foundation ist in Vorbereitung. Nach der Zusage: kostenlose Codesignatur durch [SignPath.io](https://about.signpath.io/), Zertifikat von [SignPath Foundation](https://signpath.org/).
+
+- Entwicklung, Prüfung und Freigabe: [mrAibo](https://github.com/mrAibo).
+- Signiert werden nur Dateien, die GitHub Actions aus diesem Repository gebaut hat, und jedes Release wird von Hand freigegeben.
+- Datenschutz: Das Programm überträgt keine Daten an andere Systeme, außer wenn Sie es ausdrücklich verlangen. Die einzige Verbindung ist das Laden der Modelle von Hugging Face ([Datenschutzerklärung](https://huggingface.co/privacy)), nachdem Sie auf „Herunterladen“ geklickt haben.
+
 ## Lizenz
 
 Voice Auto: [MIT](LICENSE). Erkennung: [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. Die TinyASR-Modelle (Telegram) wurden unter anderem mit YODAS (CC BY 3.0) trainiert.

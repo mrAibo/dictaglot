@@ -495,9 +495,10 @@ mod tests {
             .repeat(2);
         let file = std::env::temp_dir().join("voice-auto-typed");
         let save = format!("stty -icanon; head -n 1 > {}", file.display());
-        let _ = std::process::Command::new("xdotool").args(["mousemove", "100", "100"]).status();
         let mut xterm = std::process::Command::new("xterm").args(["-u8", "-e", "sh", "-c", &save]).env("LC_ALL", "C.UTF-8").spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_secs(2));
+        // keys go to the window under the pointer; X forgets its place if no window is open
+        std::process::Command::new("xdotool").args(["mousemove", "100", "100"]).status().unwrap();
         assert!(type_text(&line[..100]) && type_text(&line[100..]));
         std::process::Command::new("xdotool").args(["key", "Return"]).status().unwrap();
         xterm.wait().unwrap();

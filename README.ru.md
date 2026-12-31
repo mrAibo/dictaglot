@@ -116,6 +116,14 @@ cargo run --release --example wav -- ПАПКА_С_МОДЕЛЯМИ ru,en,de ф�
 ```
 GitHub собирает и проверяет все три версии для каждого pull request и для `main`. Тег вроде `v0.2.0` создаёт релиз.
 
+## Политика подписи кода (Code signing policy)
+
+Файл для Windows **пока не подписан**, заявка в SignPath Foundation готовится. После одобрения: бесплатная подпись от [SignPath.io](https://about.signpath.io/), сертификат от [SignPath Foundation](https://signpath.org/).
+
+- Разработка, проверка и одобрение релизов: [mrAibo](https://github.com/mrAibo).
+- Подписываются только файлы, которые GitHub Actions собрал из этого репозитория, и каждый релиз одобряется вручную.
+- Конфиденциальность: программа не передаёт никаких данных другим системам, если вы сами об этом не попросили. Единственное соединение — скачивание моделей с Hugging Face ([политика конфиденциальности](https://huggingface.co/privacy)) после нажатия «Скачать».
+
 ## Лицензия
 
 Voice Auto — [MIT](LICENSE). Распознавание — [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. Модели TinyASR (Telegram) обучены в том числе на YODAS (CC BY 3.0).
