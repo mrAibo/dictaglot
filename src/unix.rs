@@ -283,6 +283,9 @@ mod os {
     /// for this long after its last use.
     const SETTLED: Duration = Duration::from_millis(200);
 
+    /// Chromium reads new meanings of keys with a delay: a key pressed at once types its old one.
+    const LEARNED: Duration = Duration::from_millis(20);
+
     /// Types `text` into the focused window. X11 can only press keys, and what the real ones mean
     /// depends on the layout in use, so the characters go on keys that have no meaning.
     pub fn type_text(text: &str) -> bool {
@@ -304,33 +307,53 @@ mod os {
                         (key > 8 && syms.iter().all(|&s| s == sym || s == 0)).then_some((key, sym))
                     })
                     .collect();
-                for ch in text.chars() {
-                    let sym = match ch as u32 {
-                        latin @ (0x20..=0x7E | 0xA0..=0xFF) => latin,
-                        other => 0x0100_0000 | other,
-                    };
-                    let key = match keys.iter().find(|k| k.1 == sym) {
-                        Some(k) => k.0,
-                        None => {
-                            // free, or ours, also from an earlier start; the one unused for longest
-                            let ours = |k: &&mut (u8, u32)| {
-                                k.1 == 0 || (0x0100_0000..0x0111_0000).contains(&k.1) || used[k.0 as usize].is_some()
-                            };
-                            let k = keys.iter_mut().filter(ours).min_by_key(|k| (used[k.0 as usize], k.1))?;
-                            if let Some(last) = used[k.0 as usize] {
-                                std::thread::sleep(SETTLED.saturating_sub(last.elapsed()));
+                let mut text = text.chars().peekable();
+                while text.peek().is_some() {
+                    // first the keys for as many characters as there is room for, then the typing
+                    let (mut batch, mut changed) = (Vec::new(), false);
+                    while let Some(&ch) = text.peek() {
+                        let sym = match ch as u32 {
+                            latin @ (0x20..=0x7E | 0xA0..=0xFF) => latin,
+                            other => 0x0100_0000 | other,
+                        };
+                        let key = match keys.iter().find(|k| k.1 == sym) {
+                            Some(k) => k.0,
+                            None => {
+                                // free, or ours, also from an earlier start; the one unused for longest
+                                let ours = |k: &&mut (u8, u32)| {
+                                    !batch.contains(&k.0)
+                                        && (k.1 == 0
+                                            || (0x0100_0000..0x0111_0000).contains(&k.1)
+                                            || used[k.0 as usize].is_some())
+                                };
+                                let free = keys.iter_mut().filter(ours).min_by_key(|k| (used[k.0 as usize], k.1));
+                                let Some(k) = free else { break };
+                                if let Some(last) = used[k.0 as usize] {
+                                    std::thread::sleep(SETTLED.saturating_sub(last.elapsed()));
+                                }
+                                c.change_keyboard_mapping(1, k.0, 2, &[sym, sym]).ok()?.check().ok()?;
+                                changed = true;
+                                k.1 = sym;
+                                k.0
                             }
-                            c.change_keyboard_mapping(1, k.0, 2, &[sym, sym]).ok()?.check().ok()?;
-                            k.1 = sym;
-                            k.0
-                        }
-                    };
-                    for event in [KEY_PRESS_EVENT, KEY_RELEASE_EVENT] {
-                        c.xtest_fake_input(event, key, 0, root, 0, 0, 0).ok()?.check().ok()?;
+                        };
+                        batch.push(key);
+                        text.next();
                     }
-                    used[key as usize] = Some(Instant::now());
-                    // some programs lose keys that come all at once
-                    std::thread::sleep(Duration::from_millis(3));
+                    if batch.is_empty() {
+                        return None;
+                    }
+                    if changed {
+                        std::thread::sleep(LEARNED);
+                    }
+                    for key in batch {
+                        for event in [KEY_PRESS_EVENT, KEY_RELEASE_EVENT] {
+                            c.xtest_fake_input(event, key, 0, root, 0, 0, 0).ok()?.check().ok()?;
+                        }
+                        used[key as usize] = Some(Instant::now());
+                        // some programs lose keys that come all at once
+                        std::thread::sleep(Duration::from_millis(3));
+                    }
                 }
                 Some(())
             })
