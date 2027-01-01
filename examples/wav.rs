@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             first = Some(fed);
         }
     }
-    println!("{}", tr.finish());
+    println!("{}", tr.finish().text);
     eprintln!("decode {:.2}s for {fed:.1}s audio; first words at {:?}s of audio", t.elapsed().as_secs_f32(), first);
     Ok(())
 }

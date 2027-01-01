@@ -10,6 +10,7 @@ Dictation into any window on Windows, Linux and macOS. Press a hotkey, speak, an
 - **Several languages at once.** Choose the languages you speak; after a pause the program detects which one you have switched to.
 - **More than 70 languages**, about 30–40 MB per model. Some languages share a model: Russian, English and German together take about 72 MB.
 - **Your own words.** A dictionary corrects names and terms.
+- **One key for a wrong language**, and spoken commands for new lines in German and Russian.
 - Interface in English, German and Russian.
 
 ![The main window and the settings](docs/en.png)
@@ -28,7 +29,7 @@ It is made for people who **switch between languages** and do not want to send t
 | Download for recognition | 30–40 MB per model | about 480 MB for the recommended model; others from 31 MB to 1.8 GB | none |
 | Languages | 70+ | depends on the model: 1 to 99+ | 100+ |
 | Cleaning up the text with AI | no | optional | yes |
-| History of dictations | no | yes | yes |
+| History of dictations | the last 50, can be switched off | yes | yes |
 | Systems | Windows, Linux, macOS | Windows, Linux, macOS | also iPhone, iPad and Android |
 
 **Advantages of Dictaglot**
@@ -39,8 +40,8 @@ It is made for people who **switch between languages** and do not want to send t
 
 **Disadvantages**
 - It writes what you say: it neither removes filler words nor rephrases. Wispr Flow does that best.
-- The models are small. We have not measured accuracy against the others; for difficult recordings try Handy with one of its large models.
-- No choice of models, no history, no phone app.
+- The models are small and make more mistakes, above all in German and with several languages chosen: [numbers](#accuracy). For difficult recordings try Handy with one of its large models.
+- No choice of models, no phone app.
 - On Linux with Wayland it cannot type into other windows; you paste the text yourself.
 - A young project with few testers, above all on the Mac. The files are not signed yet.
 
@@ -87,6 +88,25 @@ Quit the old version first. The new one moves your settings, dictionary and mode
 
 `Esc` cancels the recording; text that has already been typed stays. If the text cannot be typed, it goes to the clipboard and the program says so.
 
+### Wrong language?
+If several languages are chosen and a phrase came out in the wrong one, press `F8`. The program takes back the last phrase and recognizes it in the next of your languages. Press it again for the one after that.
+
+Press it as soon as you see the mistake: it corrects only the last phrase, the words since the last pause that was long enough to change the language. It works while you dictate and for 10 seconds afterwards, as long as you have not typed anything or moved the cursor. At other times `F8` belongs to your other programs. If dictation itself is on `F8`, the key is `F9`. On a Mac you may need `Fn+F8`.
+
+### Spoken commands
+Say the command on its own, with a short pause before and after it. Inside a sentence the same words stay text.
+
+| German | Russian | What it does |
+|---|---|---|
+| neue Zeile | новая строка | new line |
+| neuer Absatz | новый абзац | new paragraph |
+| lösche das | удали последнее | deletes what you said since the pause before; say it again to delete more |
+
+A new line is typed as `Shift+Enter`, so that it does not send your message in a chat.
+
+### Last dictations
+The main window keeps the last 50 dictations, each with a "Copy" button.
+
 The program lives in the tray (the menu bar on a Mac). Its menu starts dictation, copies the last text and opens the settings. Starting the program again opens its window.
 
 ## Settings
@@ -97,6 +117,7 @@ The program lives in the tray (the menu bar on a Mac). Its menu starts dictation
 | Mode | "Press and speak": one press starts, another one finishes. "Hold to speak": recording lasts while the keys are held. |
 | Microphone | The system's or a particular one. "Test" shows the sound level. |
 | Startup | Start the program when you sign in. |
+| History | Keep the last 50 dictations. Switching it off deletes them. |
 | Dictionary | Your names and terms, see below. |
 | Interface language | English, German or Russian. |
 
@@ -107,6 +128,18 @@ data gard = Data Guard
 Kubernetes
 ```
 A line with `=` replaces what was heard with what you want to see. A line without it helps to recognize a term. Lines that begin with `#` are ignored.
+
+It is worth filling in. In 60 German sentences we took the names and rare terms the program tends to get wrong: 4 of 30 were right without the dictionary, 19 with it.
+
+## Accuracy
+Wrong words in 100 sentences per language, read aloud by different people (FLEURS). Less is better.
+
+| | Russian | English | German |
+|---|---|---|---|
+| Dictaglot, one language chosen | 5.0 % | 7.6 % | 8.0 % |
+| Parakeet V3, the model Handy recommends | 4.6 % | 5.4 % | 5.9 % |
+
+With Russian and German chosen together, German had about 15 % on 60 other sentences, because some of them were taken for Russian; Russian stayed at 5 %. That is what `F8` is for. We ran Parakeet by itself, not inside Handy.
 
 ## Good to know
 
@@ -123,7 +156,7 @@ A line with `=` replaces what was heard with what you want to see. A line withou
 
 ## Your data
 
-Models, settings and the dictionary are beside the program, in the folder you unpacked. The exceptions:
+Models, settings, the dictionary and the last dictations (`history.txt`, plain text) are beside the program, in the folder you unpacked. The exceptions:
 
 | Installation | Folder |
 |---|---|

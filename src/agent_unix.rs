@@ -54,6 +54,7 @@ struct Agent {
     hotkey: Option<HotKey>,
     /// Esc is ours while a recording can be cancelled.
     escape: Vec<HotKey>,
+    correction: Option<HotKey>,
     tray: Option<TrayIcon>,
     settings: store::Settings,
     stamp: Option<SystemTime>,
@@ -125,6 +126,11 @@ impl Agent {
                     worker::toggle(&self.shared, &self.tx, held);
                 }
             }
+            Event::Key(e) if self.correction.is_some_and(|k| k.id() == e.id) => {
+                if e.state == HotKeyState::Pressed {
+                    let _ = self.tx.send(Msg::Correct);
+                }
+            }
             Event::Key(_) => {}
             Event::Menu(id) => match id.as_str() {
                 "start" => worker::toggle(&self.shared, &self.tx, None),
@@ -139,6 +145,14 @@ impl Agent {
             Event::Socket(system::CHOSEN) => self.read_settings(ctx),
             Event::Socket(_) => open("--window"),
         }
+    }
+
+    fn grab_correction(&mut self, wanted: Option<HotKey>) {
+        let Some(keys) = self.keys.as_ref().filter(|_| wanted != self.correction) else { return };
+        if let Some(key) = self.correction.take() {
+            system::release(keys, key);
+        }
+        self.correction = wanted.filter(|k| keys.register(*k).is_ok());
     }
 
     fn grab_escape(&mut self, wanted: bool) {
@@ -183,6 +197,7 @@ impl eframe::App for Agent {
             status.note.clear();
         }
         self.grab_escape(matches!(status.stage, Stage::Starting | Stage::Recording));
+        self.grab_correction(status.correction_key().and_then(system::hotkey));
         if status.stage == Stage::Recording {
             self.levels.pop_front();
             self.levels.push_back(status.level);
@@ -243,7 +258,7 @@ fn picture(p: &egui::Painter, s: &Status, levels: &VecDeque<f32>) {
     let time = format!("{}:{:02}", s.seconds / 60, s.seconds % 60);
     p.text(pos2(W - 20.0, 27.0), Align2::RIGHT_CENTER, time, FontId::proportional(14.0), DIM);
     match s.preview.trim() {
-        "" => line(t(["Speak. Esc cancels", "Sprechen Sie. Esc bricht ab", "Говорите. Esc — отменить"]), 20.0, 60.0, DIM),
+        "" => line(&worker::hint(s), 20.0, 60.0, DIM),
         words => {
             let from = words.char_indices().rev().nth(80).map_or(0, |(i, _)| i);
             line(&words[from..], 20.0, 60.0, TEXT)
@@ -312,6 +327,7 @@ pub fn run() {
                 keys: GlobalHotKeyManager::new().ok(),
                 hotkey: None,
                 escape: Vec::new(),
+                correction: None,
                 tray: tray.ok(),
                 settings: Default::default(),
                 stamp: None,

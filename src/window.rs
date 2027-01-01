@@ -68,6 +68,8 @@ struct App {
     hotkey_error: &'static str,
     adding: bool,
     search: String,
+    /// The dictation that was copied last.
+    copied: String,
     download: Arc<Mutex<Download>>,
     error: String,
     /// Of the content; the window follows it.
@@ -232,6 +234,29 @@ impl App {
         }
     }
 
+    fn history(&mut self, ui: &mut egui::Ui) {
+        let all = store::history();
+        if !self.settings.history || all.is_empty() {
+            return;
+        }
+        ui.add_space(14.0);
+        let title = RichText::new(t(["Last dictations", "Letzte Diktate", "Последние диктовки"]));
+        egui::CollapsingHeader::new(title).id_salt("history").show_unindented(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("dictations").max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
+                for text in all.iter().rev() {
+                    ui.horizontal_top(|ui| {
+                        let done = self.copied == *text;
+                        let label = if done { t(["Copied", "Kopiert", "Скопировано"]) } else { t(["Copy", "Kopieren", "Копировать"]) };
+                        if ui.add(Button::new(label).min_size([110.0, 0.0].into())).clicked() && system::copy(text) {
+                            self.copied = text.clone();
+                        }
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                }
+            });
+        });
+    }
+
     /// Takes the next key pressed as the hotkey.
     fn choose_hotkey(&mut self, ctx: &egui::Context) {
         let Some(ready) = self.choosing else { return };
@@ -375,6 +400,15 @@ impl App {
                 self.autostart = system::autostart();
             }
         });
+        row(ui, t(["History", "Verlauf", "История"]), |ui| {
+            let label = t(["Keep the last 50 dictations", "Die letzten 50 Diktate behalten", "Хранить последние 50 диктовок"]);
+            let hint = t([
+                "In the file history.txt on this computer. Switching it off deletes them.",
+                "In der Datei history.txt auf diesem Computer. Ausschalten löscht sie.",
+                "В файле history.txt на этом компьютере. Если выключить, они сотрутся.",
+            ]);
+            ui.checkbox(&mut self.settings.history, label).on_hover_text(hint);
+        });
     }
 
     fn words(&mut self, ui: &mut egui::Ui) {
@@ -483,6 +517,7 @@ impl eframe::App for App {
                         self.status(ui);
                         ui.add_space(14.0);
                         self.languages(ui);
+                        self.history(ui);
                     }
                     Page::Settings => self.settings(ui),
                 }
@@ -500,11 +535,17 @@ impl eframe::App for App {
         }
         if self.settings != before {
             self.save(store::SETTINGS, &self.settings.format());
+            if !self.settings.history {
+                // after the setting, so that the agent writes nothing more
+                let _ = std::fs::remove_file(store::dir().join(store::HISTORY));
+            }
         }
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.stop_choosing();
+        #[cfg(unix)]
+        system::leave_clipboard();
     }
 }
 
@@ -527,6 +568,7 @@ pub fn run(page: Page) {
         hotkey_error: "",
         adding: false,
         search: String::new(),
+        copied: String::new(),
         download: Default::default(),
         error: String::new(),
         height: 0.0,

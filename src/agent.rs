@@ -25,6 +25,7 @@ use windows_sys::Win32::{
 const WM_TRAY: u32 = WM_APP + 1;
 const HOTKEY: i32 = 1;
 const ESCAPE: i32 = 2;
+const CORRECTION: i32 = 3;
 const W: i32 = 520;
 const H: i32 = 84;
 /// Bars of the level history, one per redraw.
@@ -50,6 +51,7 @@ struct Agent {
     levels: VecDeque<f32>,
     /// Esc is ours while a recording can be cancelled.
     escape: bool,
+    correction: Option<Hotkey>,
     /// The window the user worked in before the tray took the focus.
     window: HWND,
 }
@@ -126,6 +128,14 @@ impl Agent {
                     RegisterHotKey(hwnd, ESCAPE, MOD_NOREPEAT, VK_ESCAPE as u32);
                 } else {
                     UnregisterHotKey(hwnd, ESCAPE);
+                }
+            }
+            let correction = status.correction_key();
+            if correction != self.correction {
+                self.correction = correction;
+                UnregisterHotKey(hwnd, CORRECTION);
+                if let Some(Hotkey { mods, key }) = correction {
+                    RegisterHotKey(hwnd, CORRECTION, mods | MOD_NOREPEAT, key as u32);
                 }
             }
             let shown = IsWindowVisible(hwnd) != 0;
@@ -268,7 +278,7 @@ fn picture(c: &mut Canvas, s: &Status, levels: &VecDeque<f32>) {
     let time = format!("{}:{:02}", s.seconds / 60, s.seconds % 60);
     c.text(&time, [440, 16, W - 20, 38], 14, DIM, DT_RIGHT);
     match tail(&s.preview) {
-        "" => c.text(t(["Speak. Esc cancels", "Sprechen Sie. Esc bricht ab", "Говорите. Esc — отменить"]), [20, 46, W - 20, 74], 16, DIM, DT_LEFT),
+        "" => c.text(&worker::hint(s), [20, 46, W - 20, 74], 16, DIM, DT_LEFT),
         words => c.text(words, [20, 46, W - 20, 74], 16, TEXT, DT_LEFT),
     }
 }
@@ -368,6 +378,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     unsafe {
         match msg {
             WM_HOTKEY if wp as i32 == ESCAPE => with(&mut |a| a.shared.lock().unwrap().cancel = true),
+            WM_HOTKEY if wp as i32 == CORRECTION => with(&mut |a| {
+                let _ = a.tx.send(Msg::Correct);
+            }),
             WM_HOTKEY => with(&mut |a| {
                 let held = a.settings.hold.then_some(a.settings.hotkey.key);
                 a.toggle(hwnd, held);
@@ -462,6 +475,7 @@ pub fn run() {
             checked: Instant::now(),
             levels: VecDeque::new(),
             escape: false,
+            correction: None,
             window: foreground(),
         };
         std::thread::Builder::new()

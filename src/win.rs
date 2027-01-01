@@ -168,23 +168,27 @@ pub fn refuses_input(window: HWND) -> bool {
     }
 }
 
-/// Types `text` into the focused window.
+/// Types `text` into the focused window. "\u{8}" is Backspace; a new line is Shift+Enter, because
+/// Enter alone would send the message in a chat.
 pub fn type_text(text: &str) -> bool {
+    let event = |key: u16, unit: u16, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: key, wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+        },
+    };
+    let press = |key: u16, flags| event(key, unsafe { MapVirtualKeyW(key as u32, MAPVK_VK_TO_VSC) } as u16, flags);
     let inputs: Vec<INPUT> = text
         .encode_utf16()
-        .flat_map(|unit| {
-            [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP].map(|flags| INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: 0,
-                        wScan: unit,
-                        dwFlags: flags,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            })
+        .flat_map(|unit| match unit {
+            0x8 => vec![press(VK_BACK, 0), press(VK_BACK, KEYEVENTF_KEYUP)],
+            0xA => vec![
+                press(VK_SHIFT, 0),
+                press(VK_RETURN, 0),
+                press(VK_RETURN, KEYEVENTF_KEYUP),
+                press(VK_SHIFT, KEYEVENTF_KEYUP),
+            ],
+            _ => vec![event(0, unit, KEYEVENTF_UNICODE), event(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)],
         })
         .collect();
     let sent = unsafe {

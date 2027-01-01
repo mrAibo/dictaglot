@@ -10,6 +10,7 @@ Diktieren in jedes Fenster unter Windows, Linux und macOS. Tastenkürzel drücke
 - **Mehrere Sprachen zugleich.** Wählen Sie die Sprachen, die Sie sprechen; nach einer Pause erkennt das Programm, zu welcher Sie gewechselt haben.
 - **Über 70 Sprachen**, etwa 30–40 MB pro Modell. Manche Sprachen teilen sich ein Modell: Russisch, Englisch und Deutsch brauchen zusammen etwa 72 MB.
 - **Eigene Wörter.** Ein Wörterbuch korrigiert Namen und Fachbegriffe.
+- **Eine Taste bei falscher Sprache** und gesprochene Befehle für neue Zeilen auf Deutsch und Russisch.
 - Oberfläche auf Deutsch, Englisch und Russisch.
 
 ![Hauptfenster und Einstellungen](docs/de.png)
@@ -28,7 +29,7 @@ Es ist für Menschen gemacht, die **zwischen Sprachen wechseln** und ihre Stimme
 | Download für die Erkennung | 30–40 MB pro Modell | etwa 480 MB beim empfohlenen Modell, andere 31 MB bis 1,8 GB | keiner |
 | Sprachen | über 70 | je nach Modell 1 bis über 99 | über 100 |
 | Text mit KI glätten | nein | auf Wunsch | ja |
-| Verlauf der Diktate | nein | ja | ja |
+| Verlauf der Diktate | die letzten 50, abschaltbar | ja | ja |
 | Systeme | Windows, Linux, macOS | Windows, Linux, macOS | auch iPhone, iPad und Android |
 
 **Vorteile von Dictaglot**
@@ -39,8 +40,8 @@ Es ist für Menschen gemacht, die **zwischen Sprachen wechseln** und ihre Stimme
 
 **Nachteile**
 - Es schreibt, was Sie sagen: Füllwörter bleiben, nichts wird umformuliert. Das kann Wispr Flow am besten.
-- Die Modelle sind klein. Die Genauigkeit haben wir nicht mit den anderen verglichen; für schwierige Aufnahmen probieren Sie Handy mit einem seiner großen Modelle.
-- Keine Auswahl an Modellen, kein Verlauf, keine App fürs Telefon.
+- Die Modelle sind klein und machen mehr Fehler, vor allem im Deutschen und bei mehreren gewählten Sprachen: [Zahlen](#genauigkeit). Für schwierige Aufnahmen probieren Sie Handy mit einem seiner großen Modelle.
+- Keine Auswahl an Modellen, keine App fürs Telefon.
 - Unter Linux mit Wayland kann es nicht in andere Fenster tippen; den Text fügen Sie selbst ein.
 - Ein junges Projekt mit wenigen Testern, vor allem auf dem Mac. Die Dateien sind noch nicht signiert.
 
@@ -87,6 +88,25 @@ Beenden Sie zuerst die alte Version. Die neue holt Einstellungen, Wörterbuch un
 
 `Esc` bricht die Aufnahme ab; bereits eingefügter Text bleibt stehen. Kann der Text nicht getippt werden, kommt er in die Zwischenablage, und das Programm weist darauf hin.
 
+### Falsche Sprache?
+Haben Sie mehrere Sprachen gewählt und ein Satz kam in der falschen heraus, drücken Sie `F8`. Das Programm nimmt die letzte Äußerung zurück und erkennt sie in der nächsten Ihrer Sprachen. Noch einmal drücken: die übernächste.
+
+Drücken Sie, sobald Sie den Fehler sehen: Korrigiert wird nur die letzte Äußerung, also die Wörter seit der letzten Pause, nach der die Sprache wechseln konnte. Das geht während des Diktats und 10 Sekunden danach, solange Sie nichts getippt und den Cursor nicht bewegt haben. Sonst gehört `F8` Ihren anderen Programmen. Liegt das Diktat selbst auf `F8`, ist es `F9`. Auf dem Mac brauchen Sie eventuell `Fn+F8`.
+
+### Gesprochene Befehle
+Sagen Sie den Befehl für sich, mit einer kurzen Pause davor und danach. Mitten im Satz bleiben dieselben Wörter Text.
+
+| Deutsch | Russisch | Wirkung |
+|---|---|---|
+| neue Zeile | новая строка | neue Zeile |
+| neuer Absatz | новый абзац | neuer Absatz |
+| lösche das | удали последнее | löscht, was Sie seit der Pause davor gesagt haben; noch einmal löscht weiter |
+
+Eine neue Zeile wird als `Umschalt+Eingabe` getippt, damit sie im Chat die Nachricht nicht abschickt.
+
+### Letzte Diktate
+Das Hauptfenster behält die letzten 50 Diktate, jedes mit dem Knopf „Kopieren“.
+
 Das Programm sitzt im Infobereich (auf dem Mac in der Menüleiste). Über sein Menü starten Sie das Diktat, kopieren den letzten Text und öffnen die Einstellungen. Ein erneuter Start öffnet das Fenster.
 
 ## Einstellungen
@@ -97,6 +117,7 @@ Das Programm sitzt im Infobereich (auf dem Mac in der Menüleiste). Über sein M
 | Modus | „Drücken und sprechen“: einmal drücken startet, noch einmal beendet. „Halten zum Sprechen“: Aufnahme, solange die Tasten gehalten werden. |
 | Mikrofon | Das des Systems oder ein bestimmtes. „Testen“ zeigt den Pegel. |
 | Autostart | Das Programm beim Anmelden starten. |
+| Verlauf | Die letzten 50 Diktate behalten. Ausschalten löscht sie. |
 | Wörterbuch | Eigene Namen und Begriffe, siehe unten. |
 | Sprache der Oberfläche | Englisch, Deutsch oder Russisch. |
 
@@ -107,6 +128,18 @@ data gard = Data Guard
 Kubernetes
 ```
 Eine Zeile mit `=` ersetzt das Gehörte durch die gewünschte Schreibweise. Eine Zeile ohne `=` hilft, einen Begriff zu erkennen. Zeilen, die mit `#` beginnen, werden übergangen.
+
+Das Ausfüllen lohnt sich: In 60 deutschen Sätzen haben wir Namen und seltene Begriffe genommen, die das Programm oft falsch schreibt: Ohne Wörterbuch waren 4 von 30 richtig, mit Wörterbuch 19.
+
+## Genauigkeit
+Falsche Wörter in je 100 Sätzen, vorgelesen von verschiedenen Menschen (FLEURS). Weniger ist besser.
+
+| | Russisch | Englisch | Deutsch |
+|---|---|---|---|
+| Dictaglot, eine Sprache gewählt | 5,0 % | 7,6 % | 8,0 % |
+| Parakeet V3, das von Handy empfohlene Modell | 4,6 % | 5,4 % | 5,9 % |
+
+Sind Russisch und Deutsch zusammen gewählt, waren es im Deutschen bei 60 anderen Sätzen etwa 15 %, weil einige für Russisch gehalten wurden; im Russischen blieb es bei 5 %. Dafür gibt es `F8`. Parakeet haben wir allein laufen lassen, nicht in Handy.
 
 ## Gut zu wissen
 
@@ -123,7 +156,7 @@ Eine Zeile mit `=` ersetzt das Gehörte durch die gewünschte Schreibweise. Eine
 
 ## Ihre Daten
 
-Modelle, Einstellungen und Wörterbuch liegen neben dem Programm, in dem Ordner, den Sie entpackt haben. Die Ausnahmen:
+Modelle, Einstellungen, Wörterbuch und die letzten Diktate (`history.txt`, unverschlüsselter Text) liegen neben dem Programm, in dem Ordner, den Sie entpackt haben. Die Ausnahmen:
 
 | Installation | Ordner |
 |---|---|

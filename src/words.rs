@@ -13,6 +13,27 @@ fn key(word: &str) -> String {
         .to_lowercase()
 }
 
+/// What to say between two pauses, and what it does: "\u{8}" takes back what was said last.
+const COMMANDS: [(&str, &str); 9] = [
+    ("новая строка", "\n"),
+    ("neue zeile", "\n"),
+    ("новый абзац", "\n\n"),
+    ("neuer absatz", "\n\n"),
+    ("удали последнее", "\u{8}"),
+    // what the recognizer also hears
+    ("удали последние", "\u{8}"),
+    ("удалить последнее", "\u{8}"),
+    ("lösche das", "\u{8}"),
+    ("lösch das", "\u{8}"),
+];
+
+/// The command these words are; `Err(true)`: not yet, but more words may make it one.
+pub fn command(words: &[String]) -> Result<&'static str, bool> {
+    let said = words.iter().map(|w| key(w)).collect::<Vec<_>>().join(" ");
+    let found = COMMANDS.iter().find(|c| c.0 == said).map(|c| c.1);
+    found.ok_or_else(|| COMMANDS.iter().any(|c| c.0.starts_with(&said)))
+}
+
 impl Dictionary {
     pub fn parse(text: &str) -> Self {
         let mut d = Self::default();
@@ -75,6 +96,14 @@ mod tests {
 
     fn w(s: &str) -> Vec<String> {
         s.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn commands() {
+        assert_eq!(command(&w("Новая строка.")), Ok("\n"));
+        assert_eq!(command(&w("Neuer Absatz:")), Ok("\n\n"));
+        assert_eq!(command(&w("Lösche")), Err(true));
+        assert_eq!(command(&w("Lösche das nicht.")), Err(false));
     }
 
     #[test]
