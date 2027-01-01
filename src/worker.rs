@@ -8,7 +8,7 @@ use std::{
 };
 use dictaglot::{
     audio::Resampler,
-    engine::{self, Engine, Take},
+    engine::{self, Engine, Take, Transcriber},
     store::{self, Hotkey, Settings},
     text::t,
     words::Dictionary,
@@ -117,7 +117,7 @@ fn note(shared: &Shared, text: Result<&str, &str>, correct: bool) {
     }
 }
 
-fn load(engine: &mut Engine, s: &Settings) -> Result<(), String> {
+pub fn load(engine: &mut Engine, s: &Settings) -> Result<(), String> {
     let dir = store::dir().join("models");
     if engine::files(&s.langs).iter().any(|f| !store::present(&dir, f)) {
         let text = ["Open Dictaglot and download the models", "Öffnen Sie Dictaglot und laden Sie die Modelle", "Откройте Dictaglot и скачайте модели"];
@@ -178,7 +178,7 @@ pub fn run(rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>, shared: Shared) {
         // answer the key at once; the microphone takes a moment
         *shared.lock().unwrap() = Status { stage: Stage::Starting, ..Default::default() };
         let s = Settings::load();
-        shared.lock().unwrap().correction = (s.langs.len() > 1).then(|| s.hotkey.correction());
+        shared.lock().unwrap().correction = (s.langs.len() > 1).then_some(s.correction);
         done = None;
         // the microphone first: what is said while the models load waits in the queue
         let result = microphone(&s.microphone, tx.clone()).and_then(|mic| {
@@ -286,13 +286,16 @@ struct Done {
     settings: Settings,
 }
 
-fn dictionary() -> Dictionary {
-    Dictionary::parse(&std::fs::read_to_string(store::dir().join(store::DICTIONARY)).unwrap_or_default())
+pub fn transcriber<'e>(engine: &'e Engine, s: &Settings, take: Take) -> Transcriber<'e> {
+    let dictionary = std::fs::read_to_string(store::dir().join(store::DICTIONARY)).unwrap_or_default();
+    let mut tr = engine.resume(&s.langs, &s.language, Dictionary::parse(&dictionary), take);
+    tr.fillers = s.fillers;
+    tr
 }
 
 impl Done {
     fn correct(&mut self, engine: &Engine) {
-        let mut tr = engine.resume(&self.settings.langs, dictionary(), std::mem::take(&mut self.take));
+        let mut tr = transcriber(engine, &self.settings, std::mem::take(&mut self.take));
         tr.next_language();
         self.take = tr.finish();
     }
@@ -341,7 +344,7 @@ fn record(
 ) -> Result<String, String> {
     let mut out = Output { target, typed: String::new(), lost: None };
     let mut resampler = Resampler::new(rate);
-    let mut tr = engine.start(&s.langs, dictionary());
+    let mut tr = transcriber(engine, s, Take::default());
     let start = Instant::now();
     let mut reload = false;
     let mut unplugged = false;

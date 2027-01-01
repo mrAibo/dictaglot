@@ -19,6 +19,7 @@ use dictaglot::{
 const SETTINGS: [&str; 3] = ["Dictaglot settings", "Dictaglot Einstellungen", "Настройки Dictaglot"];
 const ACCENT: Color32 = Color32::from_rgb(99, 91, 255);
 const LABELS: f32 = 130.0;
+const NOT_SAVED: [&str; 3] = ["Could not save", "Speichern fehlgeschlagen", "Не удалось сохранить"];
 
 #[derive(Default)]
 struct Download {
@@ -44,6 +45,27 @@ impl Page {
     }
 }
 
+/// The text of an audio file, in the making or done.
+#[derive(Default)]
+struct Reading {
+    name: String,
+    running: bool,
+    stop: bool,
+    seconds: f32,
+    length: Option<f32>,
+    text: String,
+    error: String,
+}
+
+/// The user has marked a wrong word in a dictation.
+struct Mistake {
+    dictation: String,
+    wrong: String,
+    right: String,
+    /// Its text field needs the focus.
+    fresh: bool,
+}
+
 /// The user is trying the microphone.
 struct Trial {
     /// Listens while it lives.
@@ -65,7 +87,11 @@ struct App {
     trial: Option<Trial>,
     /// The user is choosing a hotkey: true once all keys have been up.
     choosing: Option<bool>,
+    /// It is the correction key that the user is choosing.
+    choosing_correction: bool,
     hotkey_error: &'static str,
+    reading: Arc<Mutex<Reading>>,
+    mistake: Option<Mistake>,
     adding: bool,
     search: String,
     /// The dictation that was copied last.
@@ -95,7 +121,7 @@ impl App {
     fn save(&mut self, file: &str, text: &str) {
         self.error = store::write(file, text)
             .err()
-            .map(|e| format!("{}: {e}", t(["Could not save", "Speichern fehlgeschlagen", "Не удалось сохранить"])))
+            .map(|e| format!("{}: {e}", t(NOT_SAVED)))
             .unwrap_or_default();
     }
 
@@ -185,20 +211,45 @@ impl App {
 
     fn languages(&mut self, ui: &mut egui::Ui) {
         let before = self.settings.langs.clone();
+        let name = |code: &str| catalog::LANGUAGES.iter().find(|l| l.0 == code).map_or("", |l| t(l.1));
+        ui.label(t(["I speak", "Ich spreche", "Я говорю"]));
         ui.horizontal_wrapped(|ui| {
-            for code in &before {
-                let Some((_, name, _)) = catalog::LANGUAGES.iter().find(|l| l.0 == code) else { continue };
-                let chip = Button::new(RichText::new(format!("{}  ×", t(*name))).color(Color32::WHITE)).fill(ACCENT);
-                if ui.add(chip).on_hover_text(t(["Remove", "Entfernen", "Убрать"])).clicked() {
-                    self.settings.langs.retain(|l| l != code);
+            let automatic = (before.len() > 1).then(|| (String::new(), t(["Detect", "Erkennen", "Определять"])));
+            for (code, name) in before.iter().map(|c| (c.clone(), name(c))).chain(automatic) {
+                let on = self.settings.language == code || before.len() == 1;
+                let text = if on { RichText::new(name).color(Color32::WHITE) } else { RichText::new(name) };
+                let button = Button::new(text);
+                if ui.add(if on { button.fill(ACCENT) } else { button }).clicked() {
+                    self.settings.language = code;
                 }
             }
-            let label = if self.adding { t(["Close", "Schließen", "Свернуть"]) } else { t(["+ Language", "+ Sprache", "+ Язык"]) };
+            let label = if self.adding { t(["Close", "Schließen", "Свернуть"]) } else { t(["Languages…", "Sprachen…", "Языки…"]) };
             if ui.button(label).clicked() {
                 self.adding = !self.adding;
                 self.search.clear();
             }
         });
+        if before.len() > 1 && self.settings.language.is_empty() {
+            let text = t([
+                "Detection takes some phrases for another language. Choosing the language is more accurate.",
+                "Die Erkennung hält manche Sätze für eine andere Sprache. Genauer ist es, die Sprache zu wählen.",
+                "Программа иногда путает языки. Точнее выбрать язык самому.",
+            ]);
+            ui.add(egui::Label::new(RichText::new(text).color(ui.visuals().warn_fg_color)).wrap());
+        }
+        if self.adding && !before.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for code in &before {
+                    if ui.button(format!("{}  ×", name(code))).on_hover_text(t(["Remove", "Entfernen", "Убрать"])).clicked() {
+                        self.settings.langs.retain(|l| l != code);
+                        if self.settings.language == *code {
+                            self.settings.language = self.settings.langs.first().cloned().unwrap_or_default();
+                        }
+                    }
+                }
+            });
+        }
         if self.adding {
             let hint = t(["Find a language", "Sprache suchen", "Найти язык"]);
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(hint).margin(Margin::symmetric(12, 7)).desired_width(f32::INFINITY));
@@ -216,6 +267,10 @@ impl App {
                     for (code, names, _) in &found {
                         if ui.button(t(*names)).clicked() {
                             self.settings.langs.push(code.to_string());
+                            // the one and only language stays the chosen one
+                            if before.len() < 2 && self.settings.language.is_empty() {
+                                self.settings.language = self.settings.langs[0].clone();
+                            }
                             self.search.clear();
                         }
                     }
@@ -242,6 +297,11 @@ impl App {
         ui.add_space(14.0);
         let title = RichText::new(t(["Last dictations", "Letzte Diktate", "Последние диктовки"]));
         egui::CollapsingHeader::new(title).id_salt("history").show_unindented(ui, |ui| {
+            ui.weak(t([
+                "Mark a wrong word to put it in the dictionary.",
+                "Markieren Sie ein falsches Wort, um es ins Wörterbuch aufzunehmen.",
+                "Выделите неверное слово, чтобы добавить его в словарь.",
+            ]));
             egui::ScrollArea::vertical().id_salt("dictations").max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
                 for text in all.iter().rev() {
                     ui.horizontal_top(|ui| {
@@ -250,11 +310,104 @@ impl App {
                         if ui.add(Button::new(label).min_size([110.0, 0.0].into())).clicked() && system::copy(text) {
                             self.copied = text.clone();
                         }
-                        ui.add(egui::Label::new(text).wrap());
+                        let mut shown = text.as_str();
+                        let field = egui::TextEdit::multiline(&mut shown).frame(false).desired_rows(1).desired_width(ui.available_width());
+                        let field = field.show(ui);
+                        let marked = field.cursor_range.filter(|r| !r.is_empty() && ui.input(|i| i.pointer.any_released()));
+                        if let Some(wrong) = marked.and_then(|r| whole_words(text, r.as_sorted_char_range())) {
+                            self.mistake = Some(Mistake { dictation: text.clone(), right: wrong.clone(), wrong, fresh: true });
+                        }
                     });
+                    if self.mistake.as_ref().is_some_and(|m| m.dictation == *text) {
+                        self.mistake(ui);
+                    }
                 }
             });
         });
+    }
+
+    /// The right spelling of a marked word goes to the dictionary and into the dictation.
+    fn mistake(&mut self, ui: &mut egui::Ui) {
+        let Some(m) = &mut self.mistake else { return };
+        let (mut save, mut close) = (false, false);
+        ui.horizontal(|ui| {
+            ui.label(format!("{} =", m.wrong));
+            let field = ui.add(egui::TextEdit::singleline(&mut m.right).margin(Margin::symmetric(12, 7)).desired_width(150.0));
+            // the click that marked the word would take the focus away again
+            if m.fresh && !ui.input(|i| i.pointer.any_released()) {
+                m.fresh = false;
+                field.request_focus();
+            }
+            save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            save |= ui.button(t(["To the dictionary", "Ins Wörterbuch", "В словарь"])).clicked();
+            close = ui.button("×").on_hover_text(t(["Close", "Schließen", "Закрыть"])).clicked();
+        });
+        ui.weak(t(["From now on always written like this.", "Wird künftig immer so geschrieben.", "Теперь всегда будет писаться так."]));
+        if save && !m.right.trim().is_empty() && m.right != m.wrong {
+            let right = m.right.trim();
+            let result = store::teach(&m.wrong, right).and_then(|_| store::amend(&m.dictation, &m.dictation.replace(&m.wrong, right)));
+            self.error = result.err().map(|e| format!("{}: {e}", t(NOT_SAVED))).unwrap_or_default();
+            close = true;
+        }
+        if close {
+            self.mistake = None;
+        }
+    }
+
+    /// The text of an audio file that is dropped on the window.
+    fn reading(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(14.0);
+        let dropped = ui.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
+        let mut r = self.reading.lock().unwrap();
+        if let Some(path) = dropped.filter(|_| !r.running) {
+            *r = Reading { name: path.file_name().unwrap_or_default().to_string_lossy().into(), running: true, ..Default::default() };
+            let (state, settings, ctx) = (self.reading.clone(), self.settings.clone(), ui.ctx().clone());
+            let job = std::thread::Builder::new().stack_size(12 * 1024 * 1024);
+            let job = job.spawn(move || {
+                let result = read_file(&path, &settings, &state, &ctx);
+                let mut r = state.lock().unwrap();
+                r.running = false;
+                r.error = result.err().unwrap_or_default();
+                ctx.request_repaint();
+            });
+            r.running = job.is_ok();
+        }
+        if r.name.is_empty() {
+            ui.weak(t([
+                "Drop an audio file here to get its text.",
+                "Ziehen Sie eine Audiodatei hierher, um ihren Text zu bekommen.",
+                "Перетащите сюда аудиофайл, чтобы получить его текст.",
+            ]));
+            return;
+        }
+        ui.horizontal(|ui| {
+            if r.running {
+                r.stop |= ui.button(t(["Stop", "Stopp", "Стоп"])).clicked();
+            } else if !r.text.is_empty() {
+                let done = self.copied == r.text;
+                let label = if done { t(["Copied", "Kopiert", "Скопировано"]) } else { t(["Copy", "Kopieren", "Копировать"]) };
+                if ui.button(label).clicked() && system::copy(&r.text) {
+                    self.copied = r.text.clone();
+                }
+            }
+            ui.add(egui::Label::new(&r.name).truncate());
+        });
+        if r.running {
+            let time = |s: f32| format!("{}:{:02}", s as u32 / 60, s as u32 % 60);
+            if let Some(length) = r.length.filter(|l| *l > 0.0) {
+                ui.add(egui::ProgressBar::new(r.seconds / length).desired_height(8.0).fill(ACCENT));
+            }
+            ui.weak(format!("{}{}", time(r.seconds), r.length.map(|l| format!(" / {}", time(l))).unwrap_or_default()));
+        } else if !r.error.is_empty() {
+            problem(ui, &r.error);
+        } else if r.text.is_empty() {
+            ui.weak(t(["No speech recognized", "Keine Sprache erkannt", "Речь не распознана"]));
+        }
+        if !r.text.is_empty() {
+            egui::ScrollArea::vertical().id_salt("file").max_height(260.0).min_scrolled_height(260.0).stick_to_bottom(r.running).show(ui, |ui| {
+                ui.add(egui::Label::new(&r.text).wrap());
+            });
+        }
     }
 
     /// Takes the next key pressed as the hotkey.
@@ -268,14 +421,18 @@ impl App {
             self.choosing = Some(key.is_none() && system::modifiers(ctx) == 0);
         } else if let Some(key) = key {
             let hotkey = Hotkey { mods: system::modifiers(ctx), key };
+            let other = if self.choosing_correction { self.settings.hotkey } else { self.settings.correction };
             self.hotkey_error = if !hotkey.usable() {
                 self.choosing = Some(false);
                 t(["Add Ctrl, Alt or Win, or take F1 to F24", "Mit Strg, Alt oder Win, oder F1 bis F24", "Добавьте Ctrl, Alt или Win либо возьмите F1–F24"])
+            } else if hotkey == other {
+                self.choosing = Some(false);
+                t(["Dictaglot already uses these keys", "Dictaglot nutzt diese Tasten schon", "Dictaglot уже использует эти клавиши"])
             } else if !system::hotkey_free(hotkey) {
                 self.choosing = Some(false);
                 t(["Another program uses these keys", "Ein anderes Programm nutzt diese Tasten", "Это сочетание занято другой программой"])
             } else {
-                self.settings.hotkey = hotkey;
+                *(if self.choosing_correction { &mut self.settings.correction } else { &mut self.settings.hotkey }) = hotkey;
                 self.save(store::SETTINGS, &self.settings.format());
                 self.stop_choosing();
                 ""
@@ -366,26 +523,42 @@ impl App {
         }
     }
 
-    fn control(&mut self, ui: &mut egui::Ui) {
-        row(ui, t(["Hotkey", "Tastenkürzel", "Горячая клавиша"]), |ui| {
-            let label = if self.choosing.is_some() {
+    fn key(&mut self, ui: &mut egui::Ui, name: &str, correction: bool) {
+        let chosen = self.choosing.is_some() && self.choosing_correction == correction;
+        row(ui, name, |ui| {
+            let label = if chosen {
                 t(["Press the new keys, Esc keeps the old", "Neue Tasten drücken, Esc behält die alten", "Нажмите новые клавиши, Esc — оставить"]).to_string()
             } else {
-                system::hotkey_name(self.settings.hotkey)
+                system::hotkey_name(if correction { self.settings.correction } else { self.settings.hotkey })
             };
             let button = Button::new(label).min_size([ui.available_width(), 0.0].into());
-            let response = ui.add(button).on_hover_text(t(["Click to change", "Zum Ändern klicken", "Нажмите, чтобы изменить"]));
+            let hint = if correction {
+                t([
+                    "Recognizes the last phrase in your next language. Click to change",
+                    "Erkennt den letzten Satz in Ihrer nächsten Sprache. Zum Ändern klicken",
+                    "Распознаёт последнюю фразу на следующем из ваших языков. Нажмите, чтобы изменить",
+                ])
+            } else {
+                t(["Click to change", "Zum Ändern klicken", "Нажмите, чтобы изменить"])
+            };
+            let response = ui.add(button).on_hover_text(hint);
             if response.clicked() && self.choosing.is_none() {
                 // Space or Enter would press the button again
                 response.surrender_focus();
                 self.choosing = Some(false);
+                self.choosing_correction = correction;
                 self.hotkey_error = "";
                 system::tell_agent(true);
             }
         });
-        if !self.hotkey_error.is_empty() {
+        if !self.hotkey_error.is_empty() && self.choosing_correction == correction {
             row(ui, "", |ui| problem(ui, self.hotkey_error));
         }
+    }
+
+    fn control(&mut self, ui: &mut egui::Ui) {
+        self.key(ui, t(["Hotkey", "Tastenkürzel", "Горячая клавиша"]), false);
+        self.key(ui, t(["Wrong language", "Falsche Sprache", "Другой язык"]), true);
         row(ui, t(["Mode", "Modus", "Режим"]), |ui| {
             let names = [
                 (false, t(["Press and speak", "Drücken und sprechen", "Нажать и говорить"])),
@@ -409,6 +582,11 @@ impl App {
             ]);
             ui.checkbox(&mut self.settings.history, label).on_hover_text(hint);
         });
+        row(ui, t(["Fillers", "Fülllaute", "Заминки"]), |ui| {
+            let mut leave_out = !self.settings.fillers;
+            ui.checkbox(&mut leave_out, t(["Leave out “uh” and “um”", "„äh“ und „ähm“ weglassen", "Убирать «э-э» и «эм»"]));
+            self.settings.fillers = !leave_out;
+        });
     }
 
     fn words(&mut self, ui: &mut egui::Ui) {
@@ -425,7 +603,12 @@ impl App {
             ]));
             return;
         }
-        let field = egui::TextEdit::multiline(&mut self.dictionary).desired_rows(4).margin(Margin::symmetric(12, 8)).desired_width(f32::INFINITY);
+        let id = egui::Id::new("dictionary");
+        // the main window adds words as well
+        if !ui.memory(|m| m.has_focus(id)) {
+            self.dictionary = std::fs::read_to_string(store::dir().join(store::DICTIONARY)).unwrap_or_default();
+        }
+        let field = egui::TextEdit::multiline(&mut self.dictionary).id(id).desired_rows(4).margin(Margin::symmetric(12, 8)).desired_width(f32::INFINITY);
         if ui.add(field).changed() {
             self.save(store::DICTIONARY, &self.dictionary.clone());
         }
@@ -438,6 +621,56 @@ impl App {
             choice(ui, &mut self.settings.interface, &[0, 1, 2].map(|i| (i, INTERFACE[i].1)));
         });
     }
+}
+
+fn read_file(path: &std::path::Path, settings: &store::Settings, state: &Mutex<Reading>, ctx: &egui::Context) -> Result<(), String> {
+    let mut engine = engine::Engine::default();
+    worker::load(&mut engine, settings)?;
+    let mut tr = worker::transcriber(&engine, settings, Default::default());
+    // whoever speaks there does not speak to us
+    tr.commands = false;
+    let mut samples = 0;
+    dictaglot::file::read(path, |sound, length| {
+        tr.push(sound);
+        samples += sound.len();
+        let mut r = state.lock().unwrap();
+        r.seconds = samples as f32 / 16000.0;
+        r.length = length;
+        if r.text.len() != tr.text().len() {
+            r.text = tr.text().into();
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+        !r.stop && tr.error().is_none()
+    })?;
+    if let Some(e) = tr.error() {
+        return Err(e.into());
+    }
+    let text = tr.finish().text;
+    state.lock().unwrap().text = text;
+    Ok(())
+}
+
+/// The words that a selection (in characters) touches, without the punctuation around them.
+fn whole_words(text: &str, selection: std::ops::Range<usize>) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut range = selection.start.min(chars.len())..selection.end.min(chars.len());
+    while range.start < range.end && !chars[range.start].is_alphanumeric() {
+        range.start += 1;
+    }
+    while range.start < range.end && !chars[range.end - 1].is_alphanumeric() {
+        range.end -= 1;
+    }
+    if range.is_empty() {
+        return None;
+    }
+    while range.start > 0 && !chars[range.start - 1].is_whitespace() {
+        range.start -= 1;
+    }
+    while range.end < chars.len() && !chars[range.end].is_whitespace() {
+        range.end += 1;
+    }
+    let words: String = chars[range].iter().collect();
+    Some(words.trim_matches(|c: char| !c.is_alphanumeric()).into())
 }
 
 /// Opens "--window" or "--settings".
@@ -508,7 +741,7 @@ impl eframe::App for App {
         }
         self.choose_hotkey(ctx);
         let before = self.settings.clone();
-        let page = Frame::new().fill(ctx.style().visuals.panel_fill).inner_margin(Margin { left: 18, right: 6, top: 16, bottom: 8 });
+        let page = Frame::new().fill(ctx.style().visuals.panel_fill).inner_margin(Margin { left: 18, right: 6, top: 16, bottom: 14 });
         let height = egui::CentralPanel::default().frame(page).show(ctx, |ui| {
             let area = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(ui.available_width() - 12.0);
@@ -518,6 +751,7 @@ impl eframe::App for App {
                         ui.add_space(14.0);
                         self.languages(ui);
                         self.history(ui);
+                        self.reading(ui);
                     }
                     Page::Settings => self.settings(ui),
                 }
@@ -525,7 +759,7 @@ impl eframe::App for App {
                     problem(ui, &self.error);
                 }
             });
-            area.content_size.y + 24.0
+            area.content_size.y + 30.0
         });
         // only when the content changes: the user may want another size
         if (height.inner - self.height).abs() > 1.0 {
@@ -565,7 +799,10 @@ pub fn run(page: Page) {
         microphones: Default::default(),
         trial: None,
         choosing: None,
+        choosing_correction: false,
         hotkey_error: "",
+        reading: Default::default(),
+        mistake: None,
         adding: false,
         search: String::new(),
         copied: String::new(),
@@ -676,4 +913,17 @@ pub fn add_fonts(ctx: &egui::Context, langs: &[String]) {
     fonts.families.insert(FontFamily::Name("bold".into()), family(&[bold, regular.clone()]));
     fonts.families.insert(FontFamily::Proportional, family(&[regular]));
     ctx.set_fonts(fonts);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_whole_words() {
+        let text = "Das ist „Herr Paschin“, ja.";
+        assert_eq!(whole_words(text, 11..16).as_deref(), Some("Herr Paschin"));
+        assert_eq!(whole_words(text, 7..8), None);
+        assert_eq!(whole_words(text, 1..2).as_deref(), Some("Das"));
+    }
 }
