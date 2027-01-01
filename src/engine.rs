@@ -171,6 +171,14 @@ fn add(dst: &mut Vec<String>, words: &[Word]) {
     }
 }
 
+/// The detector underrates German: of 218 German phrases (FLEURS) it took 34 for English or Russian,
+/// and hardly ever the reverse. Counted three times, and with up to 4 s to decide, it is 7.
+fn unbias((code, p): (String, f32), german: f32) -> (String, f32) {
+    let g = german * 3.0;
+    let sum = 1.0 + g - german;
+    if g > p { ("de".into(), g / sum) } else { (code, p / sum) }
+}
+
 fn append(dst: &mut String, s: &str) {
     if !s.is_empty() {
         if !dst.is_empty() {
@@ -265,7 +273,7 @@ impl Transcriber<'_> {
     }
 
     /// Chooses the language of the phrase in `held`: at once when the detector is sure,
-    /// otherwise after 2.5 s of speech, at a pause or at the end (`last`).
+    /// otherwise after 4 s of speech, at a pause or at the end (`last`).
     fn choose(&mut self, last: bool) {
         if self.plan.len() == 1 {
             let lang = self.plan[0].0.clone();
@@ -297,7 +305,7 @@ impl Transcriber<'_> {
             }
             return;
         }
-        let decide = last || ended || speech >= RATE * 5 / 2;
+        let decide = last || ended || speech >= RATE * 4;
         // Too little to judge by: keep the language we had.
         let short = speech < RATE * 3 / 2 && self.session.is_some();
         if !decide && speech < RATE {
@@ -306,12 +314,9 @@ impl Transcriber<'_> {
         let code = if decide && short {
             self.lang.clone()
         } else {
-            let candidates: Vec<&str> = self.plan.iter().map(|(l, _)| l.as_str()).collect();
-            let Some((code, p)) = lid.detect(&self.held, &candidates) else {
-                return;
-            };
+            let Some((code, p)) = self.detect(lid) else { return };
             // Early answers only when the detector is sure.
-            let sure = p >= if code == self.lang { 0.6 } else { 0.9 };
+            let sure = p >= if speech >= RATE * 5 / 2 { 0.5 } else if code == self.lang { 0.6 } else { 0.9 };
             if !decide && !sure {
                 return;
             }
@@ -326,6 +331,19 @@ impl Transcriber<'_> {
         self.tail.clear();
         let audio = std::mem::take(&mut self.held);
         self.feed(&audio);
+    }
+
+    /// The chosen language that `held` is most likely in, and how likely.
+    fn detect(&self, lid: &lid::Model) -> Option<(String, f32)> {
+        let candidates: Vec<&str> = self.plan.iter().map(|(l, _)| l.as_str()).collect();
+        let best = lid.detect(&self.held, &candidates)?;
+        // German has at most 1 - p, and three times that would not win from 0.75 on
+        if best.0 == "de" || best.1 >= 0.75 || !candidates.contains(&"de") {
+            return Some(best);
+        }
+        let all = lid.predict_parallel(&lid.speech(&self.held)?, lid::Mode::Fast);
+        let german = lid.restrict(&all, &candidates)[lid.languages().iter().position(|l| l == "de")?];
+        Some(unbias(best, german))
     }
 
     /// After 0.7 s without speech the next words may be in another language.
@@ -390,6 +408,13 @@ impl Transcriber<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn german_counts_more() {
+        let (code, p) = unbias(("ru".into(), 0.4), 0.2);
+        assert!(code == "de" && (p - 0.6 / 1.4).abs() < 1e-6);
+        assert_eq!(unbias(("ru".into(), 0.9), 0.01).0, "ru");
+    }
 
     fn langs(l: &[&str]) -> Vec<String> {
         l.iter().map(|s| s.to_string()).collect()
