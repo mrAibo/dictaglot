@@ -134,14 +134,20 @@ pub fn down(key: u16) -> bool {
 
 pub use os::{Float, foreground, modifiers_down, refusal, refuses_input, system_note, type_text};
 
+/// On Linux the text is there only while its owner lives.
+static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
 pub fn copy(text: &str) -> bool {
-    // on Linux the text is there only while its owner lives
-    static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
     let mut clipboard = CLIPBOARD.lock().unwrap();
     if clipboard.is_none() {
         *clipboard = arboard::Clipboard::new().ok();
     }
     clipboard.as_mut().is_some_and(|c| c.set_text(text).is_ok())
+}
+
+/// Hands the copied text over to the system before the program ends.
+pub fn leave_clipboard() {
+    CLIPBOARD.lock().unwrap().take();
 }
 
 pub fn autostart() -> bool {
@@ -285,7 +291,8 @@ mod os {
     const LEARNED: Duration = Duration::from_millis(20);
 
     /// Types `text` into the focused window. X11 can only press keys, and what the real ones mean
-    /// depends on the layout in use, so the characters go on keys that have no meaning.
+    /// depends on the layout in use, so the characters go on keys that have no meaning. "\u{8}" is
+    /// Backspace; a new line is Shift+Enter, because Enter alone would send the message in a chat.
     pub fn type_text(text: &str) -> bool {
         thread_local! {
             static USED: RefCell<[Option<Instant>; 256]> = const { RefCell::new([None; 256]) };
@@ -305,12 +312,15 @@ mod os {
                         (key > 8 && syms.iter().all(|&s| s == sym || s == 0)).then_some((key, sym))
                     })
                     .collect();
+                let shift = keys.iter().find(|k| k.1 == 0xFFE1).map(|k| k.0);
                 let mut text = text.chars().peekable();
                 while text.peek().is_some() {
                     // first the keys for as many characters as there is room for, then the typing
                     let (mut batch, mut changed) = (Vec::new(), false);
                     while let Some(&ch) = text.peek() {
                         let sym = match ch as u32 {
+                            0x8 => 0xFF08,
+                            0xA => 0xFF0D,
                             latin @ (0x20..=0x7E | 0xA0..=0xFF) => latin,
                             other => 0x0100_0000 | other,
                         };
@@ -319,7 +329,7 @@ mod os {
                             None => {
                                 // free, or ours, also from an earlier start; the one unused for longest
                                 let ours = |k: &&mut (u8, u32)| {
-                                    !batch.contains(&k.0)
+                                    !batch.iter().any(|b: &(u8, Option<u8>)| b.0 == k.0)
                                         && (k.1 == 0
                                             || (0x0100_0000..0x0111_0000).contains(&k.1)
                                             || used[k.0 as usize].is_some())
@@ -330,12 +340,13 @@ mod os {
                                     std::thread::sleep(SETTLED.saturating_sub(last.elapsed()));
                                 }
                                 c.change_keyboard_mapping(1, k.0, 2, &[sym, sym]).ok()?.check().ok()?;
+                                used[k.0 as usize] = Some(Instant::now());
                                 changed = true;
                                 k.1 = sym;
                                 k.0
                             }
                         };
-                        batch.push(key);
+                        batch.push((key, shift.filter(|_| ch == '\n')));
                         text.next();
                     }
                     if batch.is_empty() {
@@ -344,11 +355,15 @@ mod os {
                     if changed {
                         std::thread::sleep(LEARNED);
                     }
-                    for key in batch {
-                        for event in [KEY_PRESS_EVENT, KEY_RELEASE_EVENT] {
+                    for (key, shift) in batch {
+                        let presses = [(KEY_PRESS_EVENT, shift), (KEY_PRESS_EVENT, Some(key)), (KEY_RELEASE_EVENT, Some(key)), (KEY_RELEASE_EVENT, shift)];
+                        for (event, key) in presses.into_iter().filter_map(|(event, key)| Some((event, key?))) {
                             c.xtest_fake_input(event, key, 0, root, 0, 0, 0).ok()?.check().ok()?;
                         }
-                        used[key as usize] = Some(Instant::now());
+                        // not the real keys, such as Space: those must never get another meaning
+                        if let Some(last) = &mut used[key as usize] {
+                            *last = Instant::now();
+                        }
                         // some programs lose keys that come all at once
                         std::thread::sleep(Duration::from_millis(3));
                     }
@@ -434,11 +449,25 @@ mod os {
         unsafe { CGEventSourceFlagsState(0) & 0x1E_0000 != 0 }
     }
 
-    /// Types `text` into the focused window.
+    /// Types `text` into the focused window. "\u{8}" is Backspace; a new line is Shift+Enter, because
+    /// Enter alone would send the message in a chat.
     pub fn type_text(text: &str) -> bool {
-        use enigo::{Enigo, Keyboard, Settings};
+        use enigo::{Direction::*, Enigo, Key, Keyboard, Settings};
         let settings = Settings { open_prompt_to_get_permissions: false, ..Default::default() };
-        Enigo::new(&settings).is_ok_and(|mut e| e.text(text).is_ok())
+        let Ok(mut e) = Enigo::new(&settings) else { return false };
+        text.split_inclusive(['\u{8}', '\n']).all(|part| {
+            let words = part.trim_end_matches(['\u{8}', '\n']);
+            let typed = words.is_empty() || e.text(words).is_ok();
+            typed
+                && match part.chars().last() {
+                    Some('\u{8}') => e.key(Key::Backspace, Click).is_ok(),
+                    Some('\n') => {
+                        let enter = e.key(Key::Shift, Press).and_then(|_| e.key(Key::Return, Click));
+                        e.key(Key::Shift, Release).is_ok() && enter.is_ok()
+                    }
+                    _ => true,
+                }
+        })
     }
 
     /// Without the permission macOS drops typed text silently.

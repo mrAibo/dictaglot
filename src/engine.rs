@@ -1,5 +1,9 @@
 //! Audio in, text out: chooses the language of each phrase and runs the recognizer that has it.
-use crate::{catalog, text::t, words::Dictionary};
+use crate::{
+    catalog,
+    text::t,
+    words::{self, Dictionary},
+};
 use std::{
     collections::{BTreeSet, HashMap},
     io::Read,
@@ -10,6 +14,8 @@ use std::{
 use tinyasr::{Event, Files, Models, Options, Session, Word, lid};
 
 const RATE: usize = 16000;
+/// Seconds without words that separate a spoken command from the text around it.
+const PAUSE: f32 = 0.5;
 
 fn read(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
@@ -122,12 +128,18 @@ impl Engine {
 
     /// Starts a recording; call `load` with the same languages first.
     pub fn start(&self, langs: &[String], dictionary: Dictionary) -> Transcriber<'_> {
+        self.resume(langs, dictionary, Take::default())
+    }
+
+    /// Goes on after `finish`.
+    pub fn resume(&self, langs: &[String], dictionary: Dictionary, take: Take) -> Transcriber<'_> {
         Transcriber {
             engine: self,
             plan: plan(langs),
             dictionary,
             session: None,
-            lang: String::new(),
+            fed: 0,
+            take,
             waiting: true,
             held: Vec::new(),
             checked: 0,
@@ -135,11 +147,23 @@ impl Engine {
             pending: Vec::new(),
             words: Vec::new(),
             used: 0,
+            mark: None,
             open: String::new(),
-            text: String::new(),
             error: None,
         }
     }
+}
+
+/// What a recording has given: enough to recognize its last phrase again.
+#[derive(Default)]
+pub struct Take {
+    pub text: String,
+    /// Where in `text` begins what was said after each pause.
+    parts: Vec<usize>,
+    /// The last phrase: its language, its place in `text` and, if there are several languages, its audio.
+    lang: String,
+    from: usize,
+    audio: Vec<f32>,
 }
 
 pub struct Transcriber<'e> {
@@ -147,7 +171,9 @@ pub struct Transcriber<'e> {
     plan: Vec<(String, usize)>,
     dictionary: Dictionary,
     session: Option<Session<'e>>,
-    lang: String,
+    /// Samples the session has got.
+    fed: usize,
+    take: Take,
     /// A phrase is starting and its language is not chosen yet: its audio waits in `held`.
     waiting: bool,
     held: Vec<f32>,
@@ -155,20 +181,28 @@ pub struct Transcriber<'e> {
     tail: Vec<f32>,
     pending: Vec<f32>,
     /// Final words of the current recognizer, and how many of them are already in `text`.
-    words: Vec<String>,
+    words: Vec<Word>,
     used: usize,
+    /// The time in the session at which the last phrase begins, until words before it are in `text`.
+    mark: Option<f32>,
     open: String,
-    text: String,
     error: Option<String>,
 }
 
-fn add(dst: &mut Vec<String>, words: &[Word]) {
+fn add(dst: &mut Vec<Word>, words: &[Word]) {
     for w in words {
         match dst.last_mut() {
-            Some(last) if w.join => last.push_str(&w.text),
-            _ => dst.push(w.text.clone()),
+            Some(last) if w.join => {
+                last.text.push_str(&w.text);
+                last.end = w.end;
+            }
+            _ => dst.push(w.clone()),
         }
     }
+}
+
+fn texts(words: &[Word]) -> Vec<String> {
+    words.iter().map(|w| w.text.clone()).collect()
 }
 
 /// The detector underrates German: of 218 German phrases (FLEURS) it took 34 for English or Russian,
@@ -181,7 +215,7 @@ fn unbias((code, p): (String, f32), german: f32) -> (String, f32) {
 
 fn append(dst: &mut String, s: &str) {
     if !s.is_empty() {
-        if !dst.is_empty() {
+        if !dst.is_empty() && !dst.ends_with('\n') {
             dst.push(' ');
         }
         dst.extend(s.chars().filter(|c| !c.is_control()));
@@ -189,21 +223,51 @@ fn append(dst: &mut String, s: &str) {
 }
 
 impl Transcriber<'_> {
-    /// Text that will not change any more; it only grows.
+    /// Finished text; only a command or `next_language` takes back a part of it.
     pub fn text(&self) -> &str {
-        &self.text
+        &self.take.text
     }
 
     /// Words still being revised.
     pub fn preview(&self) -> String {
-        let mut s = self.words[self.used..].join(" ");
+        let mut s = texts(&self.words[self.used..]).join(" ");
         append(&mut s, &self.open);
         s
     }
 
     /// The language of the current phrase, "" until it is known.
     pub fn lang(&self) -> &str {
-        &self.lang
+        &self.take.lang
+    }
+
+    /// Takes back the last phrase and recognizes it in the next of the chosen languages.
+    pub fn next_language(&mut self) {
+        let Some(i) = self.plan.iter().position(|(l, _)| *l == self.take.lang).filter(|_| self.plan.len() > 1) else {
+            return;
+        };
+        let lang = self.plan[(i + 1) % self.plan.len()].0.clone();
+        // also finishes the old session, so all of the phrase is in the text now
+        self.switch(&lang);
+        if self.error.is_some() {
+            return;
+        }
+        let from = self.take.from;
+        let old = self.take.text.split_off(from);
+        self.take.parts.retain(|p| *p < from);
+        let audio = std::mem::take(&mut self.take.audio);
+        // the new session hears the first sound badly if nothing comes before it
+        self.feed(&[0.0; RATE / 2]);
+        // in small blocks, as when it was spoken: from one big one the recognizer may make nothing
+        audio.chunks(RATE / 10).for_each(|block| self.feed(block));
+        self.take.audio = audio;
+        // the phrase is over: no need to wait for more of it
+        if self.waiting {
+            self.close();
+            // nothing in this language: rather the old words than none
+            if self.take.text.len() == from {
+                self.take.text.push_str(&old);
+            }
+        }
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -226,24 +290,25 @@ impl Transcriber<'_> {
         } else {
             self.feed(audio);
             if self.plan.len() > 1 {
+                self.take.audio.extend_from_slice(audio);
                 self.watch_pause(audio);
             }
         }
     }
 
-    pub fn finish(mut self) -> String {
+    pub fn finish(mut self) -> Take {
         let rest = std::mem::take(&mut self.pending);
         self.block(&rest);
         if self.waiting {
             self.choose(true);
         }
         self.close();
-        self.text
+        self.take
     }
 
     /// Switches the recognizer to `lang` if needed.
     fn switch(&mut self, lang: &str) {
-        if lang == self.lang && self.session.is_some() {
+        if lang == self.take.lang && self.session.is_some() {
             return;
         }
         let Some(&(_, i)) = self.plan.iter().find(|(l, _)| l == lang) else {
@@ -266,7 +331,8 @@ impl Transcriber<'_> {
                 let terms: Vec<&str> = self.dictionary.terms.iter().map(String::as_str).collect();
                 session.set_context_phrases(&terms, 0.0);
                 self.session = Some(session);
-                self.lang = lang.to_string();
+                self.fed = 0;
+                self.take.lang = lang.to_string();
             }
             Err(e) => self.error = Some(e),
         }
@@ -298,25 +364,26 @@ impl Transcriber<'_> {
                 .speech(&self.held[self.held.len() - silence..])
                 .is_some_and(|s| s.is_empty());
         if speech == 0 {
-            // don't let a long silence pile up
-            if !last && self.held.len() > RATE * 2 {
-                self.held.drain(..self.held.len() - RATE);
+            // silence doesn't pile up, and it tells the recognizer that the sentence is over
+            if !last && self.held.len() > RATE {
+                let silence: Vec<f32> = self.held.drain(..self.held.len() - RATE).collect();
                 self.checked = self.held.len();
+                self.feed(&silence);
             }
             return;
         }
         let decide = last || ended || speech >= RATE * 4;
         // Too little to judge by: keep the language we had.
-        let short = speech < RATE * 3 / 2 && self.session.is_some();
+        let short = speech < RATE * 3 / 2 && !self.take.lang.is_empty();
         if !decide && speech < RATE {
             return;
         }
         let code = if decide && short {
-            self.lang.clone()
+            self.take.lang.clone()
         } else {
             let Some((code, p)) = self.detect(lid) else { return };
             // Early answers only when the detector is sure.
-            let sure = p >= if speech >= RATE * 5 / 2 { 0.5 } else if code == self.lang { 0.6 } else { 0.9 };
+            let sure = p >= if speech >= RATE * 5 / 2 { 0.5 } else if code == self.take.lang { 0.6 } else { 0.9 };
             if !decide && !sure {
                 return;
             }
@@ -329,7 +396,9 @@ impl Transcriber<'_> {
         self.waiting = ended;
         self.checked = 0;
         self.tail.clear();
-        let audio = std::mem::take(&mut self.held);
+        self.mark = Some(self.fed as f32 / RATE as f32);
+        self.take.audio = std::mem::take(&mut self.held);
+        let audio = self.take.audio.clone();
         self.feed(&audio);
     }
 
@@ -365,6 +434,7 @@ impl Transcriber<'_> {
 
     fn feed(&mut self, audio: &[f32]) {
         if let Some(session) = &mut self.session {
+            self.fed += audio.len();
             let events = session.push(audio);
             self.events(events, false);
         }
@@ -388,19 +458,65 @@ impl Transcriber<'_> {
                     let mut v = Vec::new();
                     add(&mut v, &open);
                     add(&mut v, &tail);
-                    self.open = v.join(" ");
+                    self.open = texts(&v).join(" ");
                 }
                 // Replace only comes with a paragraph model, which we don't load.
                 Event::Replace(_) | Event::Eou { .. } => {}
             }
         }
-        let (text, used) = self.dictionary.apply(&self.words, self.used, last);
-        self.used = used;
-        append(&mut self.text, &text);
+        let all = self.words.len();
+        if let Some(mark) = self.mark {
+            let phrase = self.words.iter().position(|w| w.start >= mark);
+            self.write(phrase.unwrap_or(all), last || phrase.is_some());
+            if last || phrase.is_some() {
+                self.take.from = self.take.text.len();
+                self.mark = None;
+            }
+        }
+        self.write(all, last);
         if last {
             self.words.clear();
             self.used = 0;
             self.open.clear();
+        }
+    }
+
+    /// Moves the words before `to` into the text and obeys the commands among them. Unless `last`,
+    /// what may become a command or a replacement is left for later.
+    fn write(&mut self, to: usize, last: bool) {
+        let now = self.fed as f32 / RATE as f32;
+        while self.used < to {
+            let from = self.used;
+            let paused = |i: usize| i == 0 || self.words[i].start - self.words[i - 1].end >= PAUSE;
+            let end = (from + 1..to).find(|&i| paused(i)).unwrap_or(to);
+            let over = last || end < to || now - self.words[end - 1].end >= PAUSE;
+            let part = texts(&self.words[from..end]);
+            let Take { text, parts, from: phrase, .. } = &mut self.take;
+            if paused(from) {
+                match words::command(&part) {
+                    Ok(_) | Err(true) if !over => return,
+                    Ok("\u{8}") => {
+                        text.truncate(parts.pop().unwrap_or(0));
+                        *phrase = text.len().min(*phrase);
+                        self.used = end;
+                        continue;
+                    }
+                    Ok(lines) => {
+                        parts.push(text.len());
+                        text.push_str(lines);
+                        self.used = end;
+                        continue;
+                    }
+                    Err(_) if parts.last() != Some(&text.len()) => parts.push(text.len()),
+                    Err(_) => {}
+                }
+            }
+            let (done, n) = self.dictionary.apply(&part, 0, over);
+            append(text, &done);
+            self.used += n;
+            if self.used < end {
+                return;
+            }
         }
     }
 }
@@ -414,6 +530,35 @@ mod tests {
         let (code, p) = unbias(("ru".into(), 0.4), 0.2);
         assert!(code == "de" && (p - 0.6 / 1.4).abs() < 1e-6);
         assert_eq!(unbias(("ru".into(), 0.9), 0.01).0, "ru");
+    }
+
+    #[test]
+    fn obeys_commands_between_pauses() {
+        let engine = Engine::default();
+        let mut tr = engine.start(&langs(&["ru", "de"]), Dictionary::default());
+        let mut say = |last: bool, words: &[(&str, f32)]| {
+            let word = |&(text, start): &(&str, f32)| Word { text: text.into(), start, end: start + 0.3, join: false };
+            tr.events(vec![Event::Commit(words.iter().map(word).collect())], last);
+            tr.text().to_string()
+        };
+        assert_eq!(say(false, &[("Эта", 0.0), ("новая", 0.4), ("строка.", 0.8)]), "Эта новая строка.");
+        // not before the pause after it, or the end
+        assert_eq!(say(false, &[("Новая", 2.0), ("строка.", 2.4)]), "Эта новая строка.");
+        assert_eq!(say(false, &[("Zwei", 4.0)]), "Эта новая строка.\nZwei");
+        assert_eq!(say(false, &[("drei.", 4.4), ("Удали", 6.0), ("последнее.", 6.4), ("Vier.", 8.0)]), "Эта новая строка.\nVier.");
+        assert_eq!(say(true, &[("Lösche", 10.0), ("das.", 10.4)]), "Эта новая строка.\n");
+    }
+
+    #[test]
+    fn knows_where_the_last_phrase_begins() {
+        let engine = Engine::default();
+        let mut tr = engine.start(&langs(&["ru", "de"]), Dictionary::default());
+        let word = |text: &str, start| Word { text: text.into(), start, end: start + 0.3, join: false };
+        tr.mark = Some(1.0);
+        tr.events(vec![Event::Commit(vec![word("Eins.", 0.0)])], false);
+        assert!(tr.mark.is_some());
+        tr.events(vec![Event::Commit(vec![word("zwei.", 0.4), word("Три.", 2.0)])], true);
+        assert_eq!(tr.take.text.split_at(tr.take.from), ("Eins. zwei.", " Три."));
     }
 
     fn langs(l: &[&str]) -> Vec<String> {

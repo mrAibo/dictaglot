@@ -47,6 +47,12 @@ impl Hotkey {
         let alone = matches!(self.key, 0x70..=0x87 | 0x13 | 0x91 | 0xA6..=0xB7);
         !never && self.mods < 16 && (alone || self.mods & 0b1011 != 0)
     }
+
+    /// The key for "this was another language": F8, or F9 where F8 starts the dictation.
+    pub fn correction(self) -> Self {
+        let f8 = Self { mods: 0, key: 0x77 };
+        if self == f8 { Self { mods: 0, key: 0x78 } } else { f8 }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -58,10 +64,17 @@ pub struct Settings {
     pub hold: bool,
     /// Empty: the system default.
     pub microphone: String,
+    /// Keep the last dictations.
+    pub history: bool,
 }
 
 pub const SETTINGS: &str = "settings.txt";
 pub const DICTIONARY: &str = "dictionary.txt";
+/// The last dictations, one per line, the newest last.
+pub const HISTORY: &str = "history.txt";
+pub const KEPT: usize = 50;
+/// Stands for the end of a line inside a dictation.
+const LINE: &str = "\u{2028}";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -71,6 +84,7 @@ impl Default for Settings {
             hotkey: Hotkey::DEFAULT,
             hold: false,
             microphone: String::new(),
+            history: true,
         }
     }
 }
@@ -91,6 +105,7 @@ impl Settings {
                 "hotkey" => s.hotkey = Hotkey::parse(v).unwrap_or(Hotkey::DEFAULT),
                 "hold" => s.hold = v == "1",
                 "microphone" => s.microphone = v.to_string(),
+                "history" => s.history = v == "1",
                 _ => {}
             }
         }
@@ -103,13 +118,14 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "interface={}\nlangs={}\nhotkey={}:{}\nhold={}\nmicrophone={}\n",
+            "interface={}\nlangs={}\nhotkey={}:{}\nhold={}\nmicrophone={}\nhistory={}\n",
             INTERFACE[self.interface].0,
             self.langs.join(","),
             self.hotkey.mods,
             self.hotkey.key,
             self.hold as u8,
-            self.microphone.replace(['\r', '\n'], "")
+            self.microphone.replace(['\r', '\n'], ""),
+            self.history as u8
         )
     }
 }
@@ -193,12 +209,36 @@ pub fn stamp() -> Option<SystemTime> {
         .max()
 }
 
+pub fn history() -> Vec<String> {
+    let text = fs::read_to_string(dir().join(HISTORY)).unwrap_or_default();
+    text.lines().map(|l| l.replace(LINE, "\n")).collect()
+}
+
+/// Adds a dictation to the history, in place of the newest one if it `corrects` that.
+pub fn remember(text: &str, corrects: bool) {
+    // asked now: it may have been switched off during the dictation
+    if Settings::load().history {
+        let _ = write(HISTORY, &with(history(), text, corrects));
+    }
+}
+
+fn with(mut all: Vec<String>, text: &str, corrects: bool) -> String {
+    if corrects {
+        all.pop();
+    }
+    all.push(text.into());
+    let old = all.len().saturating_sub(KEPT);
+    all[old..].iter().map(|t| t.replace('\n', LINE) + "\n").collect()
+}
+
 /// Replaces a file of `dir()` in one step: the other process never reads half of it.
 pub fn write(name: &str, text: &str) -> std::io::Result<()> {
     let dir = dir();
     fs::create_dir_all(&dir)?;
     let part = dir.join(format!("{name}.part"));
     fs::write(&part, text)?;
+    #[cfg(unix)] // what somebody dictated is nobody else's business
+    fs::set_permissions(&part, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     fs::rename(&part, dir.join(name))
 }
 
@@ -289,6 +329,15 @@ mod tests {
         assert_eq!(Settings::parse(&s.format()), s);
         let bad = Settings::parse("langs=xx,ru\nhotkey=99\ninterface=xx\n???");
         assert_eq!((bad.langs.as_slice(), bad.hotkey, bad.interface), (&["ru".to_string()][..], Hotkey::DEFAULT, 0));
+    }
+
+    #[test]
+    fn history_keeps_the_newest() {
+        let full: Vec<String> = (0..KEPT).map(|i| i.to_string()).collect();
+        let text = with(full.clone(), "a\nb", false);
+        assert!(text.starts_with("1\n") && text.ends_with("49\na\u{2028}b\n"));
+        assert_eq!(text.lines().count(), KEPT);
+        assert!(with(full, "b", true).ends_with("48\nb\n"));
     }
 
     #[test]

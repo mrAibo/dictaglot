@@ -6,7 +6,13 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
-use dictaglot::{audio::Resampler, engine, engine::Engine, store, text::t, words::Dictionary};
+use dictaglot::{
+    audio::Resampler,
+    engine::{self, Engine, Take},
+    store::{self, Hotkey, Settings},
+    text::t,
+    words::Dictionary,
+};
 
 const VK_ESCAPE: u16 = 0x1B;
 
@@ -16,6 +22,8 @@ pub enum Msg {
     Hold(u16),
     Reload,
     CopyLast,
+    /// The last phrase was in another language.
+    Correct,
     Audio(Vec<f32>),
     AudioLost,
 }
@@ -45,6 +53,10 @@ pub struct Status {
     /// The note tells of a problem.
     pub problem: bool,
     pub note_until: Option<Instant>,
+    /// The key that sends `Msg::Correct`, if there are several languages.
+    pub correction: Option<Hotkey>,
+    /// It also works for a while after the recording.
+    pub correct_until: Option<Instant>,
 }
 
 pub type Shared = Arc<Mutex<Status>>;
@@ -53,8 +65,15 @@ pub type Shared = Arc<Mutex<Status>>;
 const LIMIT: u64 = 30 * 60;
 /// Unused for so long, the models leave the memory; loading them again takes well under a second.
 const IDLE: Duration = Duration::from_secs(10 * 60);
+/// Correcting presses Backspace, so it must come before the user goes on typing or moves the cursor.
+const CORRECT: Duration = Duration::from_secs(10);
 
 impl Status {
+    /// The correction key, while it is ours.
+    pub fn correction_key(&self) -> Option<Hotkey> {
+        self.correction.filter(|_| self.stage != Stage::Idle || self.correct_until.is_some_and(|t| t > Instant::now()))
+    }
+
     /// Shows a message for a moment; `Err` is a problem and stays longer.
     pub fn say(&mut self, text: Result<&str, &str>) {
         self.problem = text.is_err();
@@ -78,14 +97,27 @@ pub fn toggle(shared: &Shared, tx: &mpsc::Sender<Msg>, held: Option<u16>) {
     let _ = tx.send(msg);
 }
 
-/// Ends the recording, if any, and tells how it went.
-fn note(shared: &Shared, text: Result<&str, &str>) {
+/// Shown until the first words come.
+pub fn hint(s: &Status) -> String {
+    let speak = t(["Speak. Esc cancels", "Sprechen Sie. Esc bricht ab", "Говорите. Esc — отменить"]);
+    let other = t(["another language", "andere Sprache", "другой язык"]);
+    s.correction.map_or(speak.into(), |key| format!("{speak}, {} — {other}", system::hotkey_name(key)))
+}
+
+/// Ends the recording, if any, and tells how it went. `correct`: its last phrase can be corrected.
+fn note(shared: &Shared, text: Result<&str, &str>, correct: bool) {
     let mut s = shared.lock().unwrap();
     s.stage = Stage::Idle;
     s.say(text);
+    s.correct_until = correct.then(|| Instant::now() + CORRECT);
+    if let (Some(key), false, true) = (s.correction, s.problem, correct) {
+        let other = t(["Another language:", "Andere Sprache:", "Другой язык:"]);
+        s.note = format!("{}. {other} {}", s.note, system::hotkey_name(key));
+        s.note_until = Some(Instant::now() + Duration::from_secs(3));
+    }
 }
 
-fn load(engine: &mut Engine, s: &store::Settings) -> Result<(), String> {
+fn load(engine: &mut Engine, s: &Settings) -> Result<(), String> {
     let dir = store::dir().join("models");
     if engine::files(&s.langs).iter().any(|f| !store::present(&dir, f)) {
         let text = ["Open Dictaglot and download the models", "Öffnen Sie Dictaglot und laden Sie die Modelle", "Откройте Dictaglot и скачайте модели"];
@@ -97,12 +129,14 @@ fn load(engine: &mut Engine, s: &store::Settings) -> Result<(), String> {
 pub fn run(rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>, shared: Shared) {
     let mut engine = Engine::default();
     let mut last = String::new();
-    let _ = load(&mut engine, &store::Settings::load());
+    let mut done: Option<Done> = None;
+    let _ = load(&mut engine, &Settings::load());
     loop {
         let msg = match rx.recv_timeout(IDLE) {
             Ok(msg) => msg,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 engine = Engine::default();
+                done = None;
                 continue;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -111,12 +145,29 @@ pub fn run(rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>, shared: Shared) {
             Msg::Toggle => None,
             Msg::Hold(key) => Some(key),
             Msg::Reload => {
-                let _ = load(&mut engine, &store::Settings::load());
+                let _ = load(&mut engine, &Settings::load());
                 continue;
             }
             Msg::CopyLast => {
                 if !last.is_empty() && system::copy(&last) {
-                    note(&shared, Ok(t(["Copied", "Kopiert", "Скопировано"])));
+                    note(&shared, Ok(t(["Copied", "Kopiert", "Скопировано"])), false);
+                }
+                continue;
+            }
+            Msg::Correct => {
+                // the time is checked here too: the key may have waited in the queue
+                let in_time = shared.lock().unwrap().correction_key().is_some();
+                if let Some(d) = done.as_mut().filter(|_| in_time) {
+                    shared.lock().unwrap().stage = Stage::Finishing;
+                    let noted = !d.take.text.trim().is_empty();
+                    let result = load(&mut engine, &d.settings).and_then(|_| {
+                        let before = d.take.text.clone();
+                        d.correct(&engine);
+                        let same = d.take.text == before;
+                        let result = d.deliver(&mut last, noted)?;
+                        Ok(if same { t(["Nothing recognized in that language", "In dieser Sprache nichts erkannt", "На этом языке ничего не распознано"]).into() } else { result })
+                    });
+                    note(&shared, result.as_deref().map_err(String::as_str), true);
                 }
                 continue;
             }
@@ -126,14 +177,16 @@ pub fn run(rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>, shared: Shared) {
         let target = system::foreground();
         // answer the key at once; the microphone takes a moment
         *shared.lock().unwrap() = Status { stage: Stage::Starting, ..Default::default() };
-        let s = store::Settings::load();
+        let s = Settings::load();
+        shared.lock().unwrap().correction = (s.langs.len() > 1).then(|| s.hotkey.correction());
+        done = None;
         // the microphone first: what is said while the models load waits in the queue
         let result = microphone(&s.microphone, tx.clone()).and_then(|mic| {
             shared.lock().unwrap().stage = Stage::Recording;
             load(&mut engine, &s)?;
-            record(&engine, &s, mic, target, held, &rx, &tx, &shared, &mut last)
+            record(&engine, &s, mic, target, held, &rx, &tx, &shared, &mut last, &mut done)
         });
-        note(&shared, result.as_deref().map_err(String::as_str));
+        note(&shared, result.as_deref().map_err(String::as_str), done.is_some());
     }
 }
 
@@ -198,23 +251,77 @@ pub fn loudness(x: &[f32]) -> f32 {
 /// Where the words go. Typing stops for good once it is impossible: `lost` says why.
 struct Output {
     target: Window,
-    typed: usize,
+    typed: String,
     lost: Option<&'static str>,
 }
 
+/// The length of what `a` and `b` begin with alike.
+fn common(a: &str, b: &str) -> usize {
+    a.chars().zip(b.chars()).take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum()
+}
+
 impl Output {
+    /// Types what is new in `text` and erases what is no longer in it.
     fn send(&mut self, text: &str) {
         // Held Ctrl/Alt would turn typed letters into shortcuts.
-        if self.lost.is_some() || text.len() == self.typed || system::modifiers_down() {
+        if self.lost.is_some() || text == self.typed || system::modifiers_down() {
             return;
         }
+        let same = common(&self.typed, text);
+        let keys = "\u{8}".repeat(self.typed[same..].chars().count()) + &text[same..];
         if system::foreground() != self.target {
             self.lost = Some(t(["The window changed", "Das Fenster hat gewechselt", "Окно сменилось"]));
-        } else if system::refuses_input(self.target) || !system::type_text(&text[self.typed..]) {
+        } else if system::refuses_input(self.target) || !system::type_text(&keys) {
             self.lost = Some(system::refusal());
         } else {
-            self.typed = text.len();
+            self.typed = text.into();
         }
+    }
+}
+
+/// A finished recording.
+struct Done {
+    take: Take,
+    out: Output,
+    settings: Settings,
+}
+
+fn dictionary() -> Dictionary {
+    Dictionary::parse(&std::fs::read_to_string(store::dir().join(store::DICTIONARY)).unwrap_or_default())
+}
+
+impl Done {
+    fn correct(&mut self, engine: &Engine) {
+        let mut tr = engine.resume(&self.settings.langs, dictionary(), std::mem::take(&mut self.take));
+        tr.next_language();
+        self.take = tr.finish();
+    }
+
+    /// Brings the text to the window, or to the clipboard if that is impossible.
+    fn deliver(&mut self, last: &mut String, corrects: bool) -> Result<String, String> {
+        let wait = Instant::now();
+        while system::modifiers_down() && wait.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let text = &self.take.text;
+        self.out.send(text);
+        if !text.trim().is_empty() {
+            *last = text.clone();
+            store::remember(text, corrects);
+        }
+        if self.out.typed != *text {
+            let why = self.out.lost.unwrap_or(t(["Ctrl, Alt or Shift was held down", "Strg, Alt oder Umschalt war gedrückt", "Были зажаты Ctrl, Alt или Shift"]));
+            let rest = text[common(&self.out.typed, text)..].trim_start_matches(' ');
+            let how = if rest.is_empty() {
+                t(["The last words were not erased", "Die letzten Wörter wurden nicht gelöscht", "Последние слова не стёрты"])
+            } else if system::copy(rest) {
+                t(system::PASTE)
+            } else {
+                t(["Copy the text from the tray menu", "Text im Infobereich-Menü kopieren", "Скопируйте текст из меню в трее"])
+            };
+            return Err(format!("{why}. {how}"));
+        }
+        Ok(t(["Done", "Fertig", "Готово"]).into())
     }
 }
 
@@ -222,7 +329,7 @@ impl Output {
 #[allow(clippy::too_many_arguments)]
 fn record(
     engine: &Engine,
-    s: &store::Settings,
+    s: &Settings,
     (stream, rate): (cpal::Stream, u32),
     target: Window,
     held: Option<u16>,
@@ -230,13 +337,11 @@ fn record(
     tx: &mpsc::Sender<Msg>,
     shared: &Shared,
     last: &mut String,
-) -> Result<&'static str, String> {
-    let mut out = Output { target, typed: 0, lost: None };
-    let dictionary = Dictionary::parse(
-        &std::fs::read_to_string(store::dir().join(store::DICTIONARY)).unwrap_or_default(),
-    );
+    done: &mut Option<Done>,
+) -> Result<String, String> {
+    let mut out = Output { target, typed: String::new(), lost: None };
     let mut resampler = Resampler::new(rate);
-    let mut tr = engine.start(&s.langs, dictionary);
+    let mut tr = engine.start(&s.langs, dictionary());
     let start = Instant::now();
     let mut reload = false;
     let mut unplugged = false;
@@ -247,7 +352,7 @@ fn record(
             if !text.is_empty() {
                 *last = text;
             }
-            return Ok(t(["Cancelled", "Abgebrochen", "Отменено"]));
+            return Ok(t(["Cancelled", "Abgebrochen", "Отменено"]).into());
         }
         if held.is_some_and(|key| !system::down(key)) || start.elapsed().as_secs() >= LIMIT {
             break;
@@ -258,6 +363,7 @@ fn record(
                 shared.lock().unwrap().level = loudness(&x);
             }
             Ok(Msg::Toggle) => break,
+            Ok(Msg::Correct) => tr.next_language(),
             Ok(Msg::Reload) => reload = true,
             Ok(Msg::AudioLost) => {
                 unplugged = true;
@@ -277,7 +383,7 @@ fn record(
         }
         let mut st = shared.lock().unwrap();
         st.lang = tr.lang().to_string();
-        st.preview = format!("{} {}", tr.text(), tr.preview());
+        st.preview = format!("{} {}", tr.text(), tr.preview()).replace('\n', " ");
         st.seconds = start.elapsed().as_secs();
     }
     drop(stream);
@@ -286,38 +392,33 @@ fn record(
     while let Ok(msg) = rx.try_recv() {
         match msg {
             Msg::Audio(x) => tr.push(&resampler.push(&x)),
+            Msg::Correct => tr.next_language(),
             Msg::Reload => reload = true,
             _ => {}
         }
     }
-    let text = tr.finish();
-    let wait = Instant::now();
-    while system::modifiers_down() && wait.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    out.send(&text);
+    let done = done.insert(Done { take: tr.finish(), out, settings: s.clone() });
     if reload {
         let _ = tx.send(Msg::Reload);
     }
-    let rest = text[out.typed..].to_string();
-    let silent = text.is_empty();
-    if !silent {
-        *last = text;
-    }
-    if !rest.is_empty() {
-        let why = out.lost.unwrap_or(t(["Ctrl, Alt or Shift was held down", "Strg, Alt oder Umschalt war gedrückt", "Были зажаты Ctrl, Alt или Shift"]));
-        let how = if system::copy(&rest) {
-            t(system::PASTE)
-        } else {
-            t(["Copy the text from the tray menu", "Text im Infobereich-Menü kopieren", "Скопируйте текст из меню в трее"])
-        };
-        return Err(format!("{why}. {how}"));
-    }
+    let result = done.deliver(last, false)?;
     if unplugged {
         return Err(t(["The microphone was disconnected", "Das Mikrofon wurde getrennt", "Микрофон отключился"]).into());
     }
-    if silent {
+    if done.take.text.is_empty() {
         return Err(t(["No speech recognized", "Keine Sprache erkannt", "Речь не распознана"]).into());
     }
-    Ok(t(["Done", "Fertig", "Готово"]))
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erases_only_what_changed() {
+        assert_eq!(common("Да. Привет", "Да. Пока"), "Да. П".len());
+        assert_eq!(common("Да", "Да. Пока"), "Да".len());
+        assert_eq!(common("ä", "ö"), 0);
+    }
 }
