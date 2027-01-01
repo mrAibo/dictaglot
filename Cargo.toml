@@ -13,6 +13,9 @@ ureq = { version = "2", features = ["native-certs"] }
 # on Linux only X11: Wayland lets no program place its window or keep it on top
 eframe = { version = "0.32", default-features = false, features = ["default_fonts", "glow", "x11"] }
 cpal = "0.16"
+# audio files; Opus, the format of voice messages, is not in symphonia
+symphonia = { version = "0.6", default-features = false, features = ["aac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+opus-decoder = "0.1"
 
 [dev-dependencies]
 hound = "3"

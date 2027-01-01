@@ -7,10 +7,11 @@ Dictation into any window on Windows, Linux and macOS. Press a hotkey, speak, an
 ![Dictation in English, Russian and German without switching anything](docs/demo.gif)
 
 - **Offline.** Speech is recognized on your computer. Neither sound nor text leaves it; the internet is needed only once, to download the models.
-- **Several languages at once.** Choose the languages you speak; after a pause the program detects which one you have switched to.
+- **Several languages.** Choose the one you are speaking with a click, or let the program detect it after each pause.
 - **More than 70 languages**, about 30–40 MB per model. Some languages share a model: Russian, English and German together take about 72 MB.
 - **Your own words.** A dictionary corrects names and terms.
-- **One key for a wrong language**, and spoken commands for new lines in German and Russian.
+- **Spoken commands** for new lines, punctuation and corrections in German and Russian, and one key for a wrong language.
+- **Audio files.** Drop a recording or a voice message on the window and get its text.
 - Interface in English, German and Russian.
 
 ![The main window and the settings](docs/en.png)
@@ -33,13 +34,13 @@ It is made for people who **switch between languages** and do not want to send t
 | Systems | Windows, Linux, macOS | Windows, Linux, macOS | also iPhone, iPad and Android |
 
 **Advantages of Dictaglot**
-- It changes languages within one dictation, by itself.
+- It can change languages within one dictation, by itself.
 - The text comes while you speak: you see mistakes at once and do not wait for it at the end.
-- Small: a program of about 8 MB and small models. It needs no graphics card.
+- Small: a program of about 10 MB and small models. It needs no graphics card.
 - On Windows, and on Linux from the archive, everything is in one folder. Delete it, and the program is gone.
 
 **Disadvantages**
-- It writes what you say: it neither removes filler words nor rephrases. Wispr Flow does that best.
+- It hardly polishes the text: it leaves out “uh” and “um”, but not other filler words, and rephrases nothing. Wispr Flow does that best.
 - The models are small and make more mistakes, above all in German and with several languages chosen: [numbers](#accuracy). For difficult recordings try Handy with one of its large models.
 - No choice of models, no phone app.
 - On Linux with Wayland it cannot type into other windows; you paste the text yourself.
@@ -81,17 +82,19 @@ Quit the old version first. The new one moves your settings, dictionary and mode
 
 ## How to use it
 
-1. In the main window add your languages and click "Download".
+1. In the main window open "Languages…", add yours and click "Download". Then choose the one you are going to speak.
 2. Put the cursor where the text should go.
 3. Press `Ctrl+Alt+Space` (on a Mac `Control+Option+Space`) and speak. An indicator at the bottom of the screen shows the language, the sound level and the last words.
 4. Press the same keys again to finish.
 
 `Esc` cancels the recording; text that has already been typed stays. If the text cannot be typed, it goes to the clipboard and the program says so.
 
-### Wrong language?
-If several languages are chosen and a phrase came out in the wrong one, press `F8`. The program takes back the last phrase and recognizes it in the next of your languages. Press it again for the one after that.
+### Which language?
+With several languages, choose the one you are speaking in the main window, under "I speak". "Detect" lets the program decide after every pause. That is handy when you mix languages, but it takes some phrases for another language.
 
-Press it as soon as you see the mistake: it corrects only the last phrase, the words since the last pause that was long enough to change the language. It works while you dictate and for 10 seconds afterwards, as long as you have not typed anything or moved the cursor. At other times `F8` belongs to your other programs. If dictation itself is on `F8`, the key is `F9`. On a Mac you may need `Fn+F8`.
+If a phrase came out in the wrong one, press `F8`. The program takes back the last phrase and recognizes it in the next of your languages. Press it again for the one after that.
+
+Press it as soon as you see the mistake: it corrects only the last phrase, the words since the last pause that was long enough to change the language. It works while you dictate and for 10 seconds afterwards, as long as you have not typed anything or moved the cursor. At other times `F8` belongs to your other programs. You can choose another key in the settings. On a Mac you may need `Fn+F8`.
 
 ### Spoken commands
 Say the command on its own, with a short pause before and after it. Inside a sentence the same words stay text.
@@ -100,12 +103,18 @@ Say the command on its own, with a short pause before and after it. Inside a sen
 |---|---|---|
 | neue Zeile | новая строка | new line |
 | neuer Absatz | новый абзац | new paragraph |
+| Punkt | точка | ends the sentence with a full stop |
+| Fragezeichen | вопросительный знак | makes the sentence a question |
 | lösche das | удали последнее | deletes what you said since the pause before; say it again to delete more |
+| widerrufen | отмени | brings back what was just deleted; otherwise takes back the last phrase or command |
 
 A new line is typed as `Shift+Enter`, so that it does not send your message in a chat.
 
 ### Last dictations
-The main window keeps the last 50 dictations, each with a "Copy" button.
+The main window keeps the last 50 dictations, each with a "Copy" button. Is a word wrong? Mark it, type the right one and press Enter: it goes into the dictionary, and the program will write it that way from now on.
+
+### Audio files
+Drop a file on the main window. The program reads MP3, M4A, WAV, FLAC, Ogg and Opus, and the sound of MP4, MKV and WebM videos. It uses the language chosen under "I speak" and keeps the text only until you close the window, so copy it.
 
 The program lives in the tray (the menu bar on a Mac). Its menu starts dictation, copies the last text and opens the settings. Starting the program again opens its window.
 
@@ -114,10 +123,12 @@ The program lives in the tray (the menu bar on a Mac). Its menu starts dictation
 | Setting | What it does |
 |---|---|
 | Hotkey | Click the field and press the new keys. |
+| Wrong language | The key that recognizes the last phrase in another language, `F8` at first. |
 | Mode | "Press and speak": one press starts, another one finishes. "Hold to speak": recording lasts while the keys are held. |
 | Microphone | The system's or a particular one. "Test" shows the sound level. |
 | Startup | Start the program when you sign in. |
 | History | Keep the last 50 dictations. Switching it off deletes them. |
+| Fillers | Leave out “uh” and “um”, in German „äh“ and „ähm“, in Russian «э-э» and «эм». |
 | Dictionary | Your names and terms, see below. |
 | Interface language | English, German or Russian. |
 
@@ -139,13 +150,13 @@ Wrong words in 100 sentences per language, read aloud by different people (FLEUR
 | Dictaglot, one language chosen | 5.0 % | 7.6 % | 8.0 % |
 | Parakeet V3, the model Handy recommends | 4.6 % | 5.4 % | 5.9 % |
 
-With Russian and German chosen together, German had about 15 % on 60 other sentences, because some of them were taken for Russian; Russian stayed at 5 %. That is what `F8` is for. We ran Parakeet by itself, not inside Handy.
+When the program had to detect whether it was Russian or German, German had about 15 % on 60 other sentences, because some of them were taken for Russian; Russian stayed at 5 %. So choose the language yourself if you can. We ran Parakeet by itself, not inside Handy.
 
 ## Good to know
 
-- The language changes only after a pause. With several languages the first words of a phrase appear later than with one.
+- The language changes only after a pause. When the program detects the language, the first words of a phrase appear later.
 - A phrase shorter than 1.5 s ends after 1.5 s of silence. If you go on sooner, it is recognized together with what follows, in that language.
-- The more languages you choose, the more often they are confused and the more memory is used.
+- The more languages you add, the more memory is used and the more often detection confuses them.
 - After 10 minutes without dictation the models are unloaded from memory. They load again by themselves, and your first words are not lost.
 
 **Windows.** Text cannot be typed into windows that run as administrator; it goes to the clipboard.
@@ -199,4 +210,4 @@ The Windows file is **not signed yet**; an application to SignPath Foundation is
 
 ## License
 
-Dictaglot: [MIT](LICENSE). Recognition: [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. The TinyASR models (Telegram) were trained on YODAS (CC BY 3.0), among other data.
+Dictaglot: [MIT](LICENSE). Recognition: [tinyasr](https://github.com/dkaraush/tinyasr), Apache-2.0. Audio files: [Symphonia](https://github.com/pdeljanov/Symphonia), MPL-2.0. The TinyASR models (Telegram) were trained on YODAS (CC BY 3.0), among other data.

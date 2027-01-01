@@ -22,6 +22,8 @@ pub struct Hotkey {
 
 impl Hotkey {
     const DEFAULT: Self = Self { mods: 3, key: 0x20 };
+    const F8: Self = Self { mods: 0, key: 0x77 };
+    const F9: Self = Self { mods: 0, key: 0x78 };
 
     /// "modifiers:key", or the number that version 0.1 stored.
     fn parse(text: &str) -> Option<Self> {
@@ -48,11 +50,6 @@ impl Hotkey {
         !never && self.mods < 16 && (alone || self.mods & 0b1011 != 0)
     }
 
-    /// The key for "this was another language": F8, or F9 where F8 starts the dictation.
-    pub fn correction(self) -> Self {
-        let f8 = Self { mods: 0, key: 0x77 };
-        if self == f8 { Self { mods: 0, key: 0x78 } } else { f8 }
-    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -60,12 +57,18 @@ pub struct Settings {
     /// The place in `INTERFACE`.
     pub interface: usize,
     pub langs: Vec<String>,
+    /// The one of `langs` that is spoken; "": detect it.
+    pub language: String,
     pub hotkey: Hotkey,
+    /// Recognizes the last phrase in another language.
+    pub correction: Hotkey,
     pub hold: bool,
     /// Empty: the system default.
     pub microphone: String,
     /// Keep the last dictations.
     pub history: bool,
+    /// Keep "äh" and the like.
+    pub fillers: bool,
 }
 
 pub const SETTINGS: &str = "settings.txt";
@@ -81,10 +84,13 @@ impl Default for Settings {
         Self {
             interface: 0,
             langs: vec!["en".into()],
+            language: "en".into(),
             hotkey: Hotkey::DEFAULT,
+            correction: Hotkey::F8,
             hold: false,
             microphone: String::new(),
             history: true,
+            fillers: false,
         }
     }
 }
@@ -92,6 +98,9 @@ impl Default for Settings {
 impl Settings {
     pub fn parse(text: &str) -> Self {
         let mut s = Self::default();
+        if !text.is_empty() {
+            s.language.clear(); // versions up to 0.4 always detected it
+        }
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
             match k {
                 "interface" => s.interface = INTERFACE.iter().position(|l| l.0 == v).unwrap_or(0),
@@ -102,12 +111,21 @@ impl Settings {
                         .map(String::from)
                         .collect()
                 }
+                "language" => s.language = v.to_string(),
+                "correction" => s.correction = Hotkey::parse(v).unwrap_or(Hotkey::F8),
+                "fillers" => s.fillers = v == "1",
                 "hotkey" => s.hotkey = Hotkey::parse(v).unwrap_or(Hotkey::DEFAULT),
                 "hold" => s.hold = v == "1",
                 "microphone" => s.microphone = v.to_string(),
                 "history" => s.history = v == "1",
                 _ => {}
             }
+        }
+        if !s.langs.contains(&s.language) {
+            s.language.clear();
+        }
+        if s.correction == s.hotkey {
+            s.correction = if s.hotkey == Hotkey::F8 { Hotkey::F9 } else { Hotkey::F8 };
         }
         s
     }
@@ -118,14 +136,18 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "interface={}\nlangs={}\nhotkey={}:{}\nhold={}\nmicrophone={}\nhistory={}\n",
+            "interface={}\nlangs={}\nlanguage={}\nhotkey={}:{}\ncorrection={}:{}\nhold={}\nmicrophone={}\nhistory={}\nfillers={}\n",
             INTERFACE[self.interface].0,
             self.langs.join(","),
+            self.language,
             self.hotkey.mods,
             self.hotkey.key,
+            self.correction.mods,
+            self.correction.key,
             self.hold as u8,
             self.microphone.replace(['\r', '\n'], ""),
-            self.history as u8
+            self.history as u8,
+            self.fillers as u8
         )
     }
 }
@@ -222,13 +244,46 @@ pub fn remember(text: &str, corrects: bool) {
     }
 }
 
+/// Replaces a dictation of the history.
+pub fn amend(old: &str, new: &str) -> std::io::Result<()> {
+    let all = history().into_iter().map(|t| if t == old { new.into() } else { t }).collect();
+    write(HISTORY, &lines(all))
+}
+
 fn with(mut all: Vec<String>, text: &str, corrects: bool) -> String {
     if corrects {
         all.pop();
     }
     all.push(text.into());
+    lines(all)
+}
+
+fn lines(all: Vec<String>) -> String {
     let old = all.len().saturating_sub(KEPT);
     all[old..].iter().map(|t| t.replace('\n', LINE) + "\n").collect()
+}
+
+/// Writes `wrong` in the dictionary as a mishearing of `right`, and `right` as a term to listen for.
+pub fn teach(wrong: &str, right: &str) -> std::io::Result<()> {
+    let file = dir().join(DICTIONARY);
+    let old = match fs::read_to_string(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        text => text.unwrap_or_default(),
+    };
+    write(DICTIONARY, &taught(&old, wrong, right))
+}
+
+fn taught(old: &str, wrong: &str, right: &str) -> String {
+    let clean = |s: &str| s.replace('=', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    let (wrong, right) = (clean(wrong), clean(right));
+    let mut text = old.trim_end().to_string();
+    for line in [format!("{wrong} = {right}"), right] {
+        if !old.lines().any(|l| l.trim() == line) {
+            text += if text.is_empty() { "" } else { "\n" };
+            text += &line;
+        }
+    }
+    text + "\n"
 }
 
 /// Replaces a file of `dir()` in one step: the other process never reads half of it.
@@ -325,10 +380,21 @@ mod tests {
         assert_eq!((s.interface, s.langs.as_slice()), (0, &["en".to_string()][..]));
         s.hold = true;
         s.interface = 2;
-        s.langs = vec!["de".into()];
+        s.langs = vec!["ru".into(), "de".into()];
+        s.language = "de".into();
+        s.correction = Hotkey { mods: 2, key: 75 };
         assert_eq!(Settings::parse(&s.format()), s);
+        let old = Settings::parse("langs=ru,de\nhotkey=0:119\n");
+        assert_eq!((old.language.as_str(), old.correction), ("", Hotkey::F9));
         let bad = Settings::parse("langs=xx,ru\nhotkey=99\ninterface=xx\n???");
         assert_eq!((bad.langs.as_slice(), bad.hotkey, bad.interface), (&["ru".to_string()][..], Hotkey::DEFAULT, 0));
+    }
+
+    #[test]
+    fn teaches_the_dictionary() {
+        let once = taught("Oracle\n", "Herr  Paschin", "Herpaschin");
+        assert_eq!(once, "Oracle\nHerr Paschin = Herpaschin\nHerpaschin\n");
+        assert_eq!(taught(&once, "Herr Paschin", "Herpaschin"), once);
     }
 
     #[test]

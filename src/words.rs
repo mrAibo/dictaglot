@@ -13,25 +13,51 @@ fn key(word: &str) -> String {
         .to_lowercase()
 }
 
-/// What to say between two pauses, and what it does: "\u{8}" takes back what was said last.
-const COMMANDS: [(&str, &str); 9] = [
-    ("новая строка", "\n"),
-    ("neue zeile", "\n"),
-    ("новый абзац", "\n\n"),
-    ("neuer absatz", "\n\n"),
-    ("удали последнее", "\u{8}"),
-    // what the recognizer also hears
-    ("удали последние", "\u{8}"),
-    ("удалить последнее", "\u{8}"),
-    ("lösche das", "\u{8}"),
-    ("lösch das", "\u{8}"),
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Command {
+    /// New lines, or the end of a sentence in place of the one that is there.
+    Type(&'static str),
+    /// Takes back what was said last.
+    Delete,
+    /// Brings back what `Delete` took; otherwise like `Delete`.
+    Undo,
+}
+
+/// What to say between two pauses. The recognizer seldom understands "rückgängig".
+const COMMANDS: [(&[&str], Command); 6] = [
+    (&["новая строка", "neue zeile"], Command::Type("\n")),
+    (&["новый абзац", "neuer absatz"], Command::Type("\n\n")),
+    (&["точка", "punkt"], Command::Type(".")),
+    (&["вопросительный знак", "fragezeichen"], Command::Type("?")),
+    (&["удали последнее", "удали последние", "удалить последнее", "lösche das", "lösch das"], Command::Delete),
+    (&["отмени", "отменить", "widerrufen", "rückgängig"], Command::Undo),
 ];
 
 /// The command these words are; `Err(true)`: not yet, but more words may make it one.
-pub fn command(words: &[String]) -> Result<&'static str, bool> {
+pub fn command(words: &[String]) -> Result<Command, bool> {
     let said = words.iter().map(|w| key(w)).collect::<Vec<_>>().join(" ");
-    let found = COMMANDS.iter().find(|c| c.0 == said).map(|c| c.1);
-    found.ok_or_else(|| COMMANDS.iter().any(|c| c.0.starts_with(&said)))
+    let found = COMMANDS.iter().find(|c| c.0.contains(&said.as_str())).map(|c| c.1);
+    let begun = format!("{said} ");
+    found.ok_or_else(|| COMMANDS.iter().any(|c| c.0.iter().any(|c| c.starts_with(&begun))))
+}
+
+/// "э-э", "äh", "ähm" and the like. `first`: the word begins a sentence.
+pub fn filler(word: &str, lang: &str, first: bool) -> bool {
+    // the German recognizer's "äh"; "eh egal" and "Vitamin E, …" are words
+    if lang == "de" && (word.eq_ignore_ascii_case("eh,") || first && word == "E,") {
+        return true;
+    }
+    let word = key(word);
+    let mut sound: Vec<char> = word.chars().filter(|c| *c != '-').collect();
+    sound.dedup();
+    match sound.iter().collect::<String>().as_str() {
+        "э" | "эм" | "äh" | "ähm" | "öh" | "öhm" => true,
+        // one letter can be metres
+        "м" => word != "м",
+        // "um" is a word in German
+        "uh" | "um" | "uhm" => lang == "en",
+        _ => false,
+    }
 }
 
 impl Dictionary {
@@ -100,10 +126,21 @@ mod tests {
 
     #[test]
     fn commands() {
-        assert_eq!(command(&w("Новая строка.")), Ok("\n"));
-        assert_eq!(command(&w("Neuer Absatz:")), Ok("\n\n"));
+        assert_eq!(command(&w("Новая строка.")), Ok(Command::Type("\n")));
+        assert_eq!(command(&w("Fragezeichen:")), Ok(Command::Type("?")));
         assert_eq!(command(&w("Lösche")), Err(true));
         assert_eq!(command(&w("Lösche das nicht.")), Err(false));
+    }
+
+    #[test]
+    fn fillers() {
+        for word in ["Э-э,", "ээ", "эм", "м-м", "Äh,", "ähhm", "Öhm"] {
+            assert!(filler(word, "de", false), "{word}");
+        }
+        for word in ["это", "м", "um", "eh", "E,", "мама", "10"] {
+            assert!(!filler(word, "de", false), "{word}");
+        }
+        assert!(filler("Um,", "en", true) && filler("E,", "de", true) && filler("eh,", "de", false));
     }
 
     #[test]
