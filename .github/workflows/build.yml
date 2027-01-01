@@ -24,10 +24,15 @@ jobs:
           Start-Sleep 5
           if ($p.HasExited) { throw "exited with $($p.ExitCode)" }
           Stop-Process $p
+      - name: A folder of its own, because the program keeps its data beside itself
+        run: |
+          New-Item -ItemType Directory Dictaglot
+          Copy-Item target/release/dictaglot.exe, LICENSE Dictaglot
+          Compress-Archive Dictaglot dictaglot-windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: dictaglot-windows
-          path: target/release/dictaglot.exe
+          path: dictaglot-windows.zip
           if-no-files-found: error
 
   linux:

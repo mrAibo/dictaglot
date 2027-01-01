@@ -1,6 +1,6 @@
 [package]
 name = "dictaglot"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "Dictaglot: офлайн-диктовка с автоопределением языка (TinyASR)"
@@ -29,13 +29,12 @@ x11rb = { version = "0.13", features = ["xtest"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 enigo = "0.6"
 objc2-app-kit = "0.3"
-objc2-foundation = "0.3"
 winit = { version = "0.30", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.60", features = [
   "Win32_Foundation", "Win32_Security", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading",
-  "Win32_System_DataExchange", "Win32_Globalization", "Win32_System_Memory", "Win32_System_Registry",
+  "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Registry",
   "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse",
 ] }
 

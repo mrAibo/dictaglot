@@ -35,4 +35,5 @@ Description: Offline dictation into any window
  Recognizes speech on this computer and types it where the cursor is.
 END
 dpkg-deb --root-owner-group --build $root dist/dictaglot-linux.deb
-tar -czf dist/dictaglot-linux.tar.gz --owner=0 --group=0 -C target/release dictaglot -C ../.. LICENSE
+# a folder of its own, because the program keeps its data beside itself
+tar -czf dist/dictaglot-linux.tar.gz --owner=0 --group=0 --transform 's,^,Dictaglot/,' -C target/release dictaglot -C ../.. LICENSE

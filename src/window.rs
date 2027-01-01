@@ -13,7 +13,7 @@ use std::{
 use dictaglot::{
     catalog, engine,
     store::{self, Hotkey},
-    text::{INTERFACE, t},
+    text::{self, INTERFACE, t},
 };
 
 const SETTINGS: [&str; 3] = ["Dictaglot settings", "Dictaglot Einstellungen", "Настройки Dictaglot"];
@@ -401,12 +401,7 @@ impl App {
         card(ui, t(["Dictation", "Diktat", "Диктовка"]), |ui| self.control(ui));
         card(ui, t(["Dictionary", "Wörterbuch", "Словарь"]), |ui| self.words(ui));
         card(ui, t(["Interface language", "Sprache der Oberfläche", "Язык интерфейса"]), |ui| {
-            let mut language = INTERFACE.iter().position(|l| l.0 == t(["en", "de", "ru"]));
-            let before = language;
-            choice(ui, &mut language, &[0, 1, 2].map(|i| (Some(i), INTERFACE[i].1)));
-            if language != before {
-                self.settings.interface = language;
-            }
+            choice(ui, &mut self.settings.interface, &[0, 1, 2].map(|i| (i, INTERFACE[i].1)));
         });
     }
 }
@@ -473,7 +468,7 @@ impl eframe::App for App {
         // the other window may have changed them
         self.settings = store::Settings::load();
         ctx.request_repaint_after(Duration::from_secs(1));
-        system::apply_language(&self.settings);
+        text::set(self.settings.interface);
         if ctx.input(|i| i.viewport().title.as_deref() != Some(self.page.title())) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.page.title().into()));
         }
@@ -536,7 +531,7 @@ pub fn run(page: Page) {
         error: String::new(),
         height: 0.0,
     };
-    system::apply_language(&app.settings);
+    text::set(app.settings.interface);
     if !dir.join(store::SETTINGS).exists() {
         app.save(store::SETTINGS, &app.settings.format());
     }

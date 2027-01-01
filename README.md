@@ -14,12 +14,46 @@ Dictation into any window on Windows, Linux and macOS. Press a hotkey, speak, an
 
 ![The main window and the settings](docs/en.png)
 
+## Why Dictaglot?
+
+It is made for people who **switch between languages** and do not want to send their voice anywhere. You say a sentence in English, pause, go on in German, and the text keeps appearing where the cursor is, without a click in between.
+
+| | Dictaglot | [Handy](https://github.com/cjpais/Handy) | [Wispr Flow](https://wisprflow.ai) |
+|---|---|---|---|
+| Recognition | on your computer | on your computer | in the cloud, needs the internet |
+| Price | free | free | 2,000 words a week free on a computer, then $15 a month ($12 if paid yearly) |
+| Source code | open, MIT | open, MIT | closed |
+| Account | no | no | yes |
+| Text in your window | while you speak, after each pause | when you finish; some models show a preview | when you finish |
+| Download for recognition | 30–40 MB per model | about 480 MB for the recommended model; others from 31 MB to 1.8 GB | none |
+| Languages | 70+ | depends on the model: 1 to 99+ | 100+ |
+| Cleaning up the text with AI | no | optional | yes |
+| History of dictations | no | yes | yes |
+| Systems | Windows, Linux, macOS | Windows, Linux, macOS | also iPhone, iPad and Android |
+
+**Advantages of Dictaglot**
+- It changes languages within one dictation, by itself.
+- The text comes while you speak: you see mistakes at once and do not wait for it at the end.
+- Small: a program of about 8 MB and small models. It needs no graphics card.
+- On Windows, and on Linux from the archive, everything is in one folder. Delete it, and the program is gone.
+
+**Disadvantages**
+- It writes what you say: it neither removes filler words nor rephrases. Wispr Flow does that best.
+- The models are small. We have not measured accuracy against the others; for difficult recordings try Handy with one of its large models.
+- No choice of models, no history, no phone app.
+- On Linux with Wayland it cannot type into other windows; you paste the text yourself.
+- A young project with few testers, above all on the Mac. The files are not signed yet.
+
+**In short:** Wispr Flow if you want polished text and the cloud is fine; Handy if you want to choose the model and need more functions; Dictaglot if you mix languages and want something small and offline.
+
+<sub>From the official pages of both programs, January 2027. If something has changed, please open an issue.</sub>
+
 ## Installation
 
 Download the file for your system from [Releases](../../releases).
 
 ### Windows
-Run `dictaglot.exe`; there is nothing to install. The file is not signed yet, so SmartScreen may warn you: choose "More info" → "Run anyway".
+Unpack `dictaglot-windows.zip` where the program should stay and run `dictaglot.exe` from the folder `Dictaglot`; there is nothing to install. The file is not signed yet, so SmartScreen may warn you: choose "More info" → "Run anyway".
 
 ### Linux
 For 64-bit PCs (x86-64), glibc 2.35 or newer.
@@ -30,7 +64,7 @@ sudo apt install ./dictaglot-linux.deb
 ```
 Then open "Dictaglot" from the applications menu.
 
-On other systems unpack `dictaglot-linux.tar.gz` and run `dictaglot`. It needs the ALSA, OpenGL and `libxkbcommon-x11` libraries.
+On other systems unpack `dictaglot-linux.tar.gz` and run `dictaglot` from the folder `Dictaglot`. It needs the ALSA, OpenGL and `libxkbcommon-x11` libraries.
 
 ### macOS
 macOS 11 or newer, Intel and Apple Silicon.
@@ -40,6 +74,9 @@ macOS 11 or newer, Intel and Apple Silicon.
 3. In the same place allow "Accessibility", so that the program can type, and "Microphone".
 
 After an update, Accessibility has to be granted again: remove the old entry and add the new one.
+
+### Updating from 0.2
+Quit the old version first. The new one moves your settings, dictionary and models into its own folder when it starts for the first time.
 
 ## How to use it
 
@@ -86,13 +123,13 @@ A line with `=` replaces what was heard with what you want to see. A line withou
 
 ## Your data
 
-Models, settings and the dictionary are in one folder:
+Models, settings and the dictionary are beside the program, in the folder you unpacked. The exceptions:
 
-| System | Folder |
+| Installation | Folder |
 |---|---|
-| Windows | `%APPDATA%\Dictaglot` |
-| Linux | `~/.local/share/Dictaglot` |
+| Linux, `.deb` package | `~/.local/share/Dictaglot` |
 | macOS | `~/Library/Application Support/Dictaglot` |
+| Windows, if the program's folder is write-protected | `%APPDATA%\Dictaglot` |
 
 The models come from [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR), and every file is checked against a known checksum.
 
@@ -100,8 +137,9 @@ The models come from [Hugging Face](https://huggingface.co/TelegramMessenger/Tin
 
 1. In the settings turn off "Start when I sign in".
 2. Quit the program from the tray menu.
-3. Delete it: the file `dictaglot.exe`, `sudo apt remove dictaglot`, or "Dictaglot" in Applications.
-4. Delete the data folder from the table above.
+3. Delete the folder `Dictaglot`. That is all.
+
+With the `.deb` package (`sudo apt remove dictaglot`) and on a Mac ("Dictaglot" in Applications), also delete the data folder from the table above.
 
 ## Building from source
 
