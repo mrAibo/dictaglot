@@ -8,6 +8,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::{Duration, SystemTime},
 };
 
@@ -50,8 +51,8 @@ impl Hotkey {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
-    /// The place in `INTERFACE`; None: as in Windows.
-    pub interface: Option<usize>,
+    /// The place in `INTERFACE`.
+    pub interface: usize,
     pub langs: Vec<String>,
     pub hotkey: Hotkey,
     pub hold: bool,
@@ -65,8 +66,8 @@ pub const DICTIONARY: &str = "dictionary.txt";
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            interface: None,
-            langs: ["ru", "en", "de"].map(String::from).to_vec(),
+            interface: 0,
+            langs: vec!["en".into()],
             hotkey: Hotkey::DEFAULT,
             hold: false,
             microphone: String::new(),
@@ -79,7 +80,7 @@ impl Settings {
         let mut s = Self::default();
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
             match k {
-                "interface" => s.interface = INTERFACE.iter().position(|l| l.0 == v),
+                "interface" => s.interface = INTERFACE.iter().position(|l| l.0 == v).unwrap_or(0),
                 "langs" => {
                     s.langs = v
                         .split(',')
@@ -103,7 +104,7 @@ impl Settings {
     pub fn format(&self) -> String {
         format!(
             "interface={}\nlangs={}\nhotkey={}:{}\nhold={}\nmicrophone={}\n",
-            self.interface.map_or("", |i| INTERFACE[i].0),
+            INTERFACE[self.interface].0,
             self.langs.join(","),
             self.hotkey.mods,
             self.hotkey.key,
@@ -113,8 +114,27 @@ impl Settings {
     }
 }
 
-/// %APPDATA%\Dictaglot; ~/Library/Application Support/Dictaglot; ~/.local/share/Dictaglot
+/// Settings, dictionary and models: beside the program, so that deleting its folder deletes them too.
 pub fn dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| beside_program().unwrap_or_else(user_dir)).clone()
+}
+
+fn beside_program() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    // a change inside a Mac app breaks its signature; /usr/bin and the like belong to all programs
+    if cfg!(target_os = "macos") || dir.ends_with("bin") {
+        return None;
+    }
+    let probe = dir.join(format!("dictaglot-{}.tmp", std::process::id()));
+    fs::write(&probe, "").ok()?;
+    let _ = fs::remove_file(probe);
+    Some(dir.into())
+}
+
+/// %APPDATA%\Dictaglot; ~/Library/Application Support/Dictaglot; ~/.local/share/Dictaglot
+fn user_dir() -> PathBuf {
     let home = |path: &str| std::env::home_dir().map(|h| h.join(path));
     if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
@@ -127,12 +147,41 @@ pub fn dir() -> PathBuf {
     .join("Dictaglot")
 }
 
-/// The program was called Voice Auto before: takes over its settings and models.
-pub fn adopt_old_folder() {
-    let dir = dir();
-    if !dir.exists() {
-        let _ = fs::rename(dir.with_file_name("VoiceAuto"), dir);
+/// Takes over what versions up to 0.2 kept in the user's folder, before that under the name Voice Auto.
+pub fn adopt_old_folders() {
+    let (new, old) = (dir(), user_dir());
+    for old in [old.with_file_name("VoiceAuto"), old] {
+        if old == new || !old.exists() {
+            continue;
+        }
+        let _ = fs::create_dir_all(&new);
+        for name in [SETTINGS, DICTIONARY, "models"] {
+            let _ = take(&old.join(name), &new.join(name));
+        }
+        for name in ["agent", "Dictaglot", "Dictaglot settings"] {
+            let _ = fs::remove_file(old.join(format!("{name}.sock")));
+        }
+        let _ = fs::remove_dir(old); // only if nothing is left in it
     }
+}
+
+/// Moves a file or a folder, also to another drive; what is already there stays.
+fn take(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.exists() || fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if from.is_dir() {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            take(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return fs::remove_dir(from);
+    }
+    let part = to.with_extension("moving");
+    fs::copy(from, &part)?;
+    fs::rename(part, to)?;
+    fs::remove_file(from)
 }
 
 /// Changes when the settings, the dictionary or the models do.
@@ -233,11 +282,13 @@ mod tests {
     #[test]
     fn settings_roundtrip_and_bad_input() {
         let mut s = Settings::default();
+        assert_eq!((s.interface, s.langs.as_slice()), (0, &["en".to_string()][..]));
         s.hold = true;
+        s.interface = 2;
         s.langs = vec!["de".into()];
         assert_eq!(Settings::parse(&s.format()), s);
         let bad = Settings::parse("langs=xx,ru\nhotkey=99\ninterface=xx\n???");
-        assert_eq!((bad.langs.as_slice(), bad.hotkey, bad.interface), (&["ru".to_string()][..], Hotkey::DEFAULT, None));
+        assert_eq!((bad.langs.as_slice(), bad.hotkey, bad.interface), (&["ru".to_string()][..], Hotkey::DEFAULT, 0));
     }
 
     #[test]
@@ -248,6 +299,24 @@ mod tests {
         for bad in ["0:75", "4:75", "2:27", "2:17", "2:1", "16:75", "2:", "x"] {
             assert_eq!(key(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn takes_over_old_data_but_overwrites_nothing() {
+        let dir = std::env::temp_dir().join(format!("dictaglot-take-{}", std::process::id()));
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        fs::create_dir_all(old.join("models")).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(old.join("models/a"), "model").unwrap();
+        fs::write(old.join(SETTINGS), "old").unwrap();
+        fs::write(new.join(SETTINGS), "new").unwrap();
+        for name in [SETTINGS, DICTIONARY, "models"] {
+            let _ = take(&old.join(name), &new.join(name));
+        }
+        assert_eq!(fs::read_to_string(new.join("models/a")).unwrap(), "model");
+        assert_eq!(fs::read_to_string(new.join(SETTINGS)).unwrap(), "new");
+        assert!(old.join(SETTINGS).exists() && !new.join(DICTIONARY).exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// The connection breaks in the middle; the second request asks only for the rest.

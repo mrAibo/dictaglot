@@ -13,7 +13,7 @@ use std::{
 };
 use dictaglot::{
     store::{self, Hotkey},
-    text::t,
+    text::{self, t},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -74,7 +74,7 @@ impl Agent {
     fn read_settings(&mut self, hwnd: HWND) {
         self.stamp = store::stamp();
         self.settings = store::Settings::load();
-        system::apply_language(&self.settings);
+        text::set(self.settings.interface);
         let Hotkey { mods, key } = self.settings.hotkey;
         unsafe {
             UnregisterHotKey(hwnd, HOTKEY);
@@ -419,6 +419,10 @@ pub fn run() {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             open("--window");
             return;
+        }
+        store::adopt_old_folders();
+        if system::autostart() {
+            system::set_autostart(true); // the folder may have been moved
         }
         let instance = GetModuleHandleW(std::ptr::null());
         let class = wide(system::CLASS);

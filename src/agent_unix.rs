@@ -19,7 +19,10 @@ use tray_icon::{
     TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuItem},
 };
-use dictaglot::{store, text::t};
+use dictaglot::{
+    store,
+    text::{self, t},
+};
 
 const W: f32 = 520.0;
 const H: f32 = 84.0;
@@ -66,7 +69,7 @@ impl Agent {
     fn read_settings(&mut self, ctx: &egui::Context) {
         self.stamp = store::stamp();
         self.settings = store::Settings::load();
-        system::apply_language(&self.settings);
+        text::set(self.settings.interface);
         window::add_fonts(ctx, &self.settings.langs);
         self.release_hotkey();
         self.hotkey = system::hotkey(self.settings.hotkey)
@@ -252,6 +255,10 @@ pub fn run() {
     let toggle = std::env::args().nth(1).as_deref() == Some("--toggle");
     if system::send(system::AGENT, if toggle { system::TOGGLE } else { system::OPEN }) {
         return;
+    }
+    store::adopt_old_folders();
+    if system::autostart() {
+        system::set_autostart(true); // the folder may have been moved
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

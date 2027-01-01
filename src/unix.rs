@@ -15,7 +15,7 @@ use std::{
     },
 };
 use dictaglot::{
-    store::{self, Hotkey, Settings},
+    store::{self, Hotkey},
     text,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -56,14 +56,6 @@ pub fn extra_fonts(langs: &[String]) -> &'static [&'static str] {
             "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
         ],
     }
-}
-
-/// The interface language: as chosen, else as in the system.
-pub fn apply_language(s: &Settings) {
-    text::set(s.interface.unwrap_or_else(|| {
-        let language = os::language();
-        text::INTERFACE.iter().position(|l| language.starts_with(l.0)).unwrap_or(0)
-    }));
 }
 
 /// The key pressed in our window; 0xFF for one that cannot be a hotkey.
@@ -164,8 +156,8 @@ pub fn set_autostart(on: bool) -> bool {
     file.parent().is_some_and(|dir| fs::create_dir_all(dir).is_ok()) && fs::write(file, content).is_ok()
 }
 
-// The processes talk through sockets in the folder of the settings: one for the agent and one for
-// each window. A socket that answers also says that its owner runs.
+// The processes talk through sockets: one for the agent and one for each window. A socket that
+// answers also says that its owner runs.
 
 pub const AGENT: &str = "agent";
 pub const OPEN: u8 = b'o';
@@ -174,13 +166,19 @@ pub const TOGGLE: u8 = b't';
 pub const CHOOSING: u8 = b'c';
 pub const CHOSEN: u8 = b'd';
 
+/// Not beside the program: that path may be too long for a socket, or its drive may have none.
+fn socket(name: &str) -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(store::dir, PathBuf::from);
+    dir.join(format!("dictaglot-{name}.sock"))
+}
+
 pub fn send(to: &str, message: u8) -> bool {
-    UnixStream::connect(store::dir().join(format!("{to}.sock"))).is_ok_and(|mut s| s.write_all(&[message]).is_ok())
+    UnixStream::connect(socket(to)).is_ok_and(|mut s| s.write_all(&[message]).is_ok())
 }
 
 pub fn listen(name: &str, heard: impl Fn(u8) + Send + 'static) {
-    let file = store::dir().join(format!("{name}.sock"));
-    let _ = fs::create_dir_all(store::dir());
+    let file = socket(name);
+    let _ = file.parent().map(fs::create_dir_all);
     let _ = fs::remove_file(&file); // left by a process that is gone
     let Ok(listener) = UnixListener::bind(file) else { return };
     std::thread::spawn(move || {
@@ -380,14 +378,6 @@ mod os {
         Some(format!("{text}\n{} --toggle", exe()?))
     }
 
-    pub fn language() -> String {
-        ["LC_ALL", "LC_MESSAGES", "LANG"]
-            .iter()
-            .filter_map(|v| std::env::var(v).ok())
-            .find(|v| !v.is_empty())
-            .unwrap_or_default()
-    }
-
     pub fn autostart_file() -> Option<(PathBuf, String)> {
         let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or(std::env::home_dir().map(|h| h.join(".config")))?;
         // quoted as the desktop entry specification wants it
@@ -407,7 +397,6 @@ mod os {
 mod os {
     use super::*;
     use objc2_app_kit::{NSView, NSWindowCollectionBehavior as Behavior, NSWorkspace};
-    use objc2_foundation::NSLocale;
     use text::t;
 
     #[link(name = "ApplicationServices", kind = "framework")]
@@ -474,10 +463,6 @@ mod os {
             ])
             .into()
         })
-    }
-
-    pub fn language() -> String {
-        NSLocale::preferredLanguages().firstObject().map(|l| l.to_string()).unwrap_or_default()
     }
 
     pub fn autostart_file() -> Option<(PathBuf, String)> {

@@ -1,11 +1,10 @@
 //! Small helpers over WinAPI. `unix.rs` has the same functions for the other systems.
 use eframe::egui;
 use dictaglot::{
-    store::{Hotkey, Settings},
+    store::Hotkey,
     text,
 };
 use windows_sys::Win32::{
-    Globalization::GetUserDefaultUILanguage,
     Foundation::{CloseHandle, GlobalFree, HANDLE, HWND},
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
     System::{DataExchange::*, Memory::*, Registry::*, Threading::*},
@@ -67,15 +66,6 @@ pub fn system_note() -> Option<String> {
 
 pub fn refusal() -> &'static str {
     text::t(["The window refuses input", "Das Fenster nimmt keine Eingaben an", "Окно не принимает ввод"])
-}
-
-/// The interface language: as chosen, else as in Windows.
-pub fn apply_language(s: &Settings) {
-    text::set(s.interface.unwrap_or_else(|| match unsafe { GetUserDefaultUILanguage() } & 0x3FF {
-        0x07 => 1, // German
-        0x19 => 2, // Russian
-        _ => 0,
-    }));
 }
 
 /// The key that is down, modifiers and mouse buttons aside.

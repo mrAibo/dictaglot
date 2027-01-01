@@ -14,12 +14,46 @@ Diktieren in jedes Fenster unter Windows, Linux und macOS. Tastenkürzel drücke
 
 ![Hauptfenster und Einstellungen](docs/de.png)
 
+## Warum Dictaglot?
+
+Es ist für Menschen gemacht, die **zwischen Sprachen wechseln** und ihre Stimme nirgendwohin schicken wollen. Sie sagen einen Satz auf Deutsch, machen eine Pause, sprechen auf Englisch weiter, und der Text erscheint weiter am Cursor, ohne einen Klick dazwischen.
+
+| | Dictaglot | [Handy](https://github.com/cjpais/Handy) | [Wispr Flow](https://wisprflow.ai) |
+|---|---|---|---|
+| Erkennung | auf Ihrem Computer | auf Ihrem Computer | in der Cloud, braucht Internet |
+| Preis | kostenlos | kostenlos | am Computer 2.000 Wörter pro Woche kostenlos, danach 15 $ im Monat (12 $ bei jährlicher Zahlung) |
+| Quellcode | offen, MIT | offen, MIT | geschlossen |
+| Konto | nein | nein | ja |
+| Text in Ihrem Fenster | während Sie sprechen, nach jeder Pause | am Ende; manche Modelle zeigen eine Vorschau | am Ende |
+| Download für die Erkennung | 30–40 MB pro Modell | etwa 480 MB beim empfohlenen Modell, andere 31 MB bis 1,8 GB | keiner |
+| Sprachen | über 70 | je nach Modell 1 bis über 99 | über 100 |
+| Text mit KI glätten | nein | auf Wunsch | ja |
+| Verlauf der Diktate | nein | ja | ja |
+| Systeme | Windows, Linux, macOS | Windows, Linux, macOS | auch iPhone, iPad und Android |
+
+**Vorteile von Dictaglot**
+- Es wechselt die Sprache innerhalb eines Diktats von selbst.
+- Der Text kommt, während Sie sprechen: Fehler sehen Sie sofort, und am Ende müssen Sie nicht warten.
+- Klein: ein Programm von etwa 8 MB und kleine Modelle. Eine Grafikkarte ist nicht nötig.
+- Unter Windows, und unter Linux aus dem Archiv, liegt alles in einem Ordner. Löschen Sie ihn, und das Programm ist weg.
+
+**Nachteile**
+- Es schreibt, was Sie sagen: Füllwörter bleiben, nichts wird umformuliert. Das kann Wispr Flow am besten.
+- Die Modelle sind klein. Die Genauigkeit haben wir nicht mit den anderen verglichen; für schwierige Aufnahmen probieren Sie Handy mit einem seiner großen Modelle.
+- Keine Auswahl an Modellen, kein Verlauf, keine App fürs Telefon.
+- Unter Linux mit Wayland kann es nicht in andere Fenster tippen; den Text fügen Sie selbst ein.
+- Ein junges Projekt mit wenigen Testern, vor allem auf dem Mac. Die Dateien sind noch nicht signiert.
+
+**Kurz:** Wispr Flow, wenn Sie geglätteten Text wollen und die Cloud Sie nicht stört; Handy, wenn Sie das Modell wählen wollen und mehr Funktionen brauchen; Dictaglot, wenn Sie Sprachen mischen und etwas Kleines ohne Internet suchen.
+
+<sub>Nach den offiziellen Seiten beider Programme, Januar 2027. Hat sich etwas geändert, eröffnen Sie bitte ein Issue.</sub>
+
 ## Installation
 
 Laden Sie die Datei für Ihr System unter [Releases](../../releases) herunter.
 
 ### Windows
-Starten Sie `dictaglot.exe`, eine Installation ist nicht nötig. Die Datei ist noch nicht signiert, deshalb kann SmartScreen warnen: „Weitere Informationen“ → „Trotzdem ausführen“.
+Entpacken Sie `dictaglot-windows.zip` dort, wo das Programm bleiben soll, und starten Sie `dictaglot.exe` aus dem Ordner `Dictaglot`. Eine Installation ist nicht nötig. Die Datei ist noch nicht signiert, deshalb kann SmartScreen warnen: „Weitere Informationen“ → „Trotzdem ausführen“.
 
 ### Linux
 Für 64-Bit-PCs (x86-64), glibc 2.35 oder neuer.
@@ -30,7 +64,7 @@ sudo apt install ./dictaglot-linux.deb
 ```
 Öffnen Sie danach „Dictaglot“ im Anwendungsmenü.
 
-Auf anderen Systemen entpacken Sie `dictaglot-linux.tar.gz` und starten `dictaglot`. Gebraucht werden die Bibliotheken ALSA, OpenGL und `libxkbcommon-x11`.
+Auf anderen Systemen entpacken Sie `dictaglot-linux.tar.gz` und starten `dictaglot` aus dem Ordner `Dictaglot`. Gebraucht werden die Bibliotheken ALSA, OpenGL und `libxkbcommon-x11`.
 
 ### macOS
 macOS 11 oder neuer, Intel und Apple Silicon.
@@ -40,6 +74,9 @@ macOS 11 oder neuer, Intel und Apple Silicon.
 3. Erlauben Sie dort auch „Bedienungshilfen“, damit das Programm tippen kann, und „Mikrofon“.
 
 Nach einem Update müssen die Bedienungshilfen erneut erlaubt werden: alten Eintrag entfernen, neuen hinzufügen.
+
+### Umstieg von 0.2
+Beenden Sie zuerst die alte Version. Die neue holt Einstellungen, Wörterbuch und Modelle beim ersten Start in ihren eigenen Ordner.
 
 ## Bedienung
 
@@ -86,13 +123,13 @@ Eine Zeile mit `=` ersetzt das Gehörte durch die gewünschte Schreibweise. Eine
 
 ## Ihre Daten
 
-Modelle, Einstellungen und Wörterbuch liegen in einem Ordner:
+Modelle, Einstellungen und Wörterbuch liegen neben dem Programm, in dem Ordner, den Sie entpackt haben. Die Ausnahmen:
 
-| System | Ordner |
+| Installation | Ordner |
 |---|---|
-| Windows | `%APPDATA%\Dictaglot` |
-| Linux | `~/.local/share/Dictaglot` |
+| Linux, `.deb`-Paket | `~/.local/share/Dictaglot` |
 | macOS | `~/Library/Application Support/Dictaglot` |
+| Windows, wenn der Programmordner schreibgeschützt ist | `%APPDATA%\Dictaglot` |
 
 Die Modelle kommen von [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR), jede Datei wird mit einer bekannten Prüfsumme verglichen.
 
@@ -100,8 +137,9 @@ Die Modelle kommen von [Hugging Face](https://huggingface.co/TelegramMessenger/T
 
 1. Schalten Sie in den Einstellungen „Beim Anmelden starten“ aus.
 2. Beenden Sie das Programm über das Menü im Infobereich.
-3. Löschen Sie es: die Datei `dictaglot.exe`, `sudo apt remove dictaglot` oder „Dictaglot“ im Ordner „Programme“.
-4. Löschen Sie den Datenordner aus der Tabelle oben.
+3. Löschen Sie den Ordner `Dictaglot`. Das ist alles.
+
+Beim `.deb`-Paket (`sudo apt remove dictaglot`) und auf dem Mac („Dictaglot“ im Ordner „Programme“) löschen Sie auch den Datenordner aus der Tabelle oben.
 
 ## Aus dem Quellcode bauen
 
